@@ -73,6 +73,33 @@ def _garantir_vinculo_convenio_profissional(db: Session, corpo_clinico_id: int, 
         nested.rollback()
 
 
+def merge_codigo_por_cbo(mapa_atual, cbo, codigo_amil):
+    """Mescla o par CBO→código AMIL no mapa JSONB (chaves TEXTO — CBO tem zero à esquerda)."""
+    cbo_l = str(cbo or "").strip()
+    cod_l = str(codigo_amil or "").strip()
+    if not cbo_l or not cod_l:
+        return dict(mapa_atual) if isinstance(mapa_atual, dict) else None
+    mapa = dict(mapa_atual) if isinstance(mapa_atual, dict) else {}
+    mapa[cbo_l] = cod_l
+    return mapa
+
+
+def codigo_amil_para_cbo(codigo_amil, por_cbo, cbo_item):
+    """Código AMIL do profissional no contexto do CBO do item.
+
+    Ordem: par exato CBO→código em codigo_amil_por_cbo (profissionais
+    multi-CBO têm um código por CBO no portal) → fallback codigo_amil
+    (código do CBO da linha / futuro código único pós-normalização AMIL).
+    """
+    mapa = por_cbo if isinstance(por_cbo, dict) else {}
+    cbo_l = str(cbo_item or "").strip()
+    if cbo_l:
+        cod = str(mapa.get(cbo_l) or "").strip()
+        if cod:
+            return cod
+    return codigo_amil
+
+
 def resolver_ou_criar_profissional_amil(db: Session, prof_dict: Optional[dict], user_id: Optional[int]) -> Optional[CorpoClinico]:
     """Localiza ou cria profissional em public.corpo_clinico usando codigo_amil -> cpf -> conselho/registro."""
     if not isinstance(prof_dict, dict):
@@ -97,6 +124,12 @@ def resolver_ou_criar_profissional_amil(db: Session, prof_dict: Optional[dict], 
     prof = None
     if codigo_amil:
         prof = _base_q().filter(CorpoClinico.codigo_amil == codigo_amil).first()
+    if not prof and codigo_amil and cbo:
+        # Multi-CBO: o código veio do contexto de OUTRO CBO — casa pelo par
+        # exato CBO→código guardado em codigo_amil_por_cbo (JSONB @>).
+        prof = _base_q().filter(
+            CorpoClinico.codigo_amil_por_cbo.contains({cbo: codigo_amil})
+        ).first()
     if not prof and cpf:
         # Match por CPF ignorando pontuação no banco
         prof = _base_q().filter(
@@ -114,6 +147,8 @@ def resolver_ou_criar_profissional_amil(db: Session, prof_dict: Optional[dict], 
     if prof:
         if codigo_amil and not (prof.codigo_amil or "").strip():
             prof.codigo_amil = codigo_amil
+        if codigo_amil and cbo:
+            prof.codigo_amil_por_cbo = merge_codigo_por_cbo(prof.codigo_amil_por_cbo, cbo, codigo_amil)
         if cpf and not (prof.cpf or "").strip():
             prof.cpf = cpf
         if cbo and not (prof.CBO or "").strip():
@@ -140,6 +175,7 @@ def resolver_ou_criar_profissional_amil(db: Session, prof_dict: Optional[dict], 
         UF=uf,
         CBO=cbo,
         codigo_amil=codigo_amil,
+        codigo_amil_por_cbo=merge_codigo_por_cbo(None, cbo, codigo_amil),
         status="ativo",
         tipo_profissional="profissional",
     )

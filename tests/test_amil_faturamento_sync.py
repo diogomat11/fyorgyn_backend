@@ -3,6 +3,7 @@ QA — Backend Faturamento AMIL:
   - Regressão _rotina_nao_importavel (op5_importar_faturamento não pode ser descartada pelo prefixo op5_)
   - AmilPeriodoLoteStrategy (tipo_formulario, rotina_sync, cancelamento_local)
   - Validação de horário em routes/lotes._validar_hora_hhmm
+  - Código AMIL por CBO (multi-CBO: um código por CBO no portal — migration 0122)
 """
 import os
 import sys
@@ -15,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.guias_sync_service import _rotina_nao_importavel
 from services.lote_strategy import get_lote_strategy, AmilPeriodoLoteStrategy
+from services.amil_faturamento_service import codigo_amil_para_cbo, merge_codigo_por_cbo
 from routes.lotes import _validar_hora_hhmm
 
 
@@ -43,3 +45,38 @@ def test_validar_hora_hhmm():
         _validar_hora_hhmm("25:99", "hora_inicio")
     with pytest.raises(HTTPException):
         _validar_hora_hhmm("8:30", "hora_inicio")
+
+
+def test_codigo_amil_para_cbo_prefere_par_do_item():
+    """Multi-CBO: o código enviado é o do CBO do contexto do item, não o da linha."""
+    mapa = {"251545": "857475", "239425": "861300"}
+    assert codigo_amil_para_cbo("857475", mapa, "239425") == "861300"
+    assert codigo_amil_para_cbo("857475", mapa, "251545") == "857475"
+    # CBO com zero à esquerda preservado (chave texto)
+    assert codigo_amil_para_cbo(None, {"223605": "76635"}, "223605") == "76635"
+
+
+def test_codigo_amil_para_cbo_fallback():
+    """Sem par no mapa (ou mapa ausente/inválido) → codigo_amil da linha."""
+    mapa = {"239425": "861300"}
+    assert codigo_amil_para_cbo("857475", mapa, "251545") == "857475"  # CBO fora do mapa
+    assert codigo_amil_para_cbo("857475", mapa, "") == "857475"         # sem CBO do item
+    assert codigo_amil_para_cbo("857475", None, "251545") == "857475"   # sem mapa
+    assert codigo_amil_para_cbo("857475", "não-dict", "251545") == "857475"
+    assert codigo_amil_para_cbo(None, {}, "251545") is None             # nada conhecido
+    # pós-normalização AMIL (código único): mapa com 1 par → casa qualquer CBO novo? NÃO —
+    # fallback é SEMPRE o codigo_amil (único) quando o par exato não existe
+    assert codigo_amil_para_cbo("999999", {"251545": "857475"}, "251545") == "857475"
+
+
+def test_merge_codigo_por_cbo():
+    base = {"251545": "857475"}
+    m = merge_codigo_por_cbo(base, "239425", "861300")
+    assert m == {"251545": "857475", "239425": "861300"}
+    assert base == {"251545": "857475"}  # não muta o mapa original
+    # sobrescreve par do mesmo CBO
+    assert merge_codigo_por_cbo(base, "251545", "111222") == {"251545": "111222"}
+    # par sem CBO ou sem código → devolve CÓPIA do mapa atual (reatribuição inofensiva)
+    assert merge_codigo_por_cbo(base, "", "1") == base
+    assert merge_codigo_por_cbo(base, "223605", None) == base
+    assert merge_codigo_por_cbo(None, "223605", "76635") == {"223605": "76635"}

@@ -973,6 +973,7 @@ def preparar_envio_amil_lote(
 
     invalidos = []
     itens_payload = []
+    from services.amil_faturamento_service import codigo_amil_para_cbo
     for it in itens:
         faltantes = []
         if not it.dataRealizacao:
@@ -991,6 +992,10 @@ def preparar_envio_amil_lote(
             continue
 
         meta = it.portal_meta if isinstance(it.portal_meta, dict) else {}
+        # Multi-CBO: um código AMIL por CBO no portal — usa o par do CBO do
+        # contexto do item (portal_meta.cbo) com fallback ao CBO da linha e
+        # ao codigo_amil único.
+        item_cbo = str(meta.get("cbo") or prof.CBO or "").strip()
         itens_payload.append({
             "id": it.id,
             "detalhe_id": it.detalheId,
@@ -1004,11 +1009,13 @@ def preparar_envio_amil_lote(
             "profissional": {
                 "nome": prof.nome,
                 "cpf": prof.cpf,
-                "cbo": prof.CBO,
+                "cbo": item_cbo,
                 "conselho": prof.conselho,
                 "registro": prof.registro,
                 "uf": prof.UF,
-                "codigo_amil": prof.codigo_amil,
+                "codigo_amil": codigo_amil_para_cbo(
+                    prof.codigo_amil, prof.codigo_amil_por_cbo, item_cbo
+                ),
                 "grau_participacao": it.grau_participacao or 12,
             },
         })

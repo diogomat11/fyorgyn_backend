@@ -520,6 +520,11 @@ class CorpoClinico(Base):
     CBO = Column(Text)
     codigo_ipasgo = Column(Text)
     codigo_amil = Column(Text, nullable=True)
+    # AMIL: mapa CBO -> idEquipeClinicaOperadora (chaves TEXTO — CBO tem zero à
+    # esquerda). Profissionais multi-CBO têm um código por CBO no portal;
+    # codigo_amil mantém o código do CBO da linha. Quando a AMIL normalizar
+    # (1 código único), o mapa colapsa para 1 par (migration 0122).
+    codigo_amil_por_cbo = Column(JSONB, nullable=True)
     status = Column(Text, default="ativo")
     tipo_profissional = Column(Text, default="profissional")
     # CRM-specific (v3 API Consulta CRM Medico)
