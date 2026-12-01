@@ -411,9 +411,12 @@ def create_jobs(
             if request.rotina in ['1', 'op1_consulta', 'op1_fature', 'op0_login', 'op1_consultar_guias', 'op1_consultar_guias_fature']:
                 is_bradesco_op1 = True
 
-        # AMIL: a sessão Akamai deve permanecer no mesmo slot/servidor Chrome (OP0/OP1)
+        # AMIL: a sessão Akamai deve permanecer no mesmo slot/servidor Chrome (OP0/OP1/OP2/OP5/OP6)
         is_amil_sessao = target_conv_id == 9 and request.rotina in [
-            '0', 'op0_login', '1', 'op1_consulta', 'op1_consulta_guias'
+            '0', 'op0_login', '1', 'op1_consulta', 'op1_consulta_guias',
+            '2', 'op2_elegibilidade', 'elegibilidade',
+            '5', 'op5', 'op5_faturamento', 'op5_importar_faturamento',
+            '6', 'op6', 'op6_enviar_digitacao', 'op6_envio_faturamento',
         ]
 
         p_dict["strict_session_affinity"] = p_dict.get("strict_session_affinity", is_bradesco_op1 or is_amil_sessao)
@@ -589,6 +592,40 @@ def create_jobs(
                 detail="Informe intervalo de datas, senha de autorização ou carteirinha."
             )
 
+    # Validação para OP2 do AMIL (Elegibilidade: requer carteirinha_ids, type='all'/'temp' ou params.carteirinha)
+    if target_convenio_id == 9 and request.rotina in ['2', 'op2_elegibilidade', 'elegibilidade']:
+        has_cart = bool(request.carteirinha_ids) or request.type in ('all', 'temp')
+        if not has_cart and request.params:
+            try:
+                p_dict = json.loads(request.params)
+                if (
+                    str(p_dict.get("carteirinha") or "").strip() or
+                    str(p_dict.get("Carteira") or "").strip() or
+                    str(p_dict.get("numeroAssociado") or "").strip()
+                ):
+                    has_cart = True
+            except Exception:
+                pass
+        if not has_cart:
+            raise HTTPException(
+                status_code=400,
+                detail="Para a OP2 (Elegibilidade AMIL), selecione ao menos uma carteirinha ou informe 'carteirinha' nos parâmetros."
+            )
+
+    # Validação para OP5 do AMIL (Importar Faturamento: requer data_ini e data_fim)
+    if target_convenio_id == 9 and request.rotina in ['5', 'op5', 'op5_faturamento', 'op5_importar_faturamento']:
+        try:
+            p_dict = json.loads(request.params) if request.params else {}
+        except Exception:
+            p_dict = {}
+        d_ini = p_dict.get("data_ini") or p_dict.get("dataDe") or p_dict.get("data_inicio")
+        d_fim = p_dict.get("data_fim") or p_dict.get("dataAte")
+        if not d_ini or not d_fim:
+            raise HTTPException(
+                status_code=400,
+                detail="Para a OP5 (Importar Faturamento AMIL), informe data_ini e data_fim."
+            )
+
     if request.rotina and "fature" in request.rotina:
         request.rotina = request.rotina.replace("_fature", "").replace("fature_", "")
         try:
@@ -722,12 +759,16 @@ def create_jobs(
             # ('0_fature' chega aqui já normalizado para '0' + contexto fature)
             '0', 'op0_login', '0_fature', 'op0_login_fature',
         ]) or (target_convenio == 9 and request.rotina in [
-            # AMIL: OP0/OP1 são operações standalone de sessão/consulta — não exigem carteirinha
+            # AMIL: OP0/OP1/OP5/OP6 são operações standalone de sessão/consulta/faturamento — não exigem carteirinha;
+            # OP2 (Elegibilidade) também aceita chamada avulsa quando params.carteirinha é informado sem carteirinha_ids
             '0', 'op0_login', '1', 'op1_consulta', 'op1_consulta_guias',
+            '2', 'op2_elegibilidade', 'elegibilidade',
+            '5', 'op5', 'op5_faturamento', 'op5_importar_faturamento',
+            '6', 'op6', 'op6_enviar_digitacao', 'op6_envio_faturamento',
         ])
 
         if not request.carteirinha_ids:
-            if is_standalone and request.type == 'single':
+            if is_standalone and request.type in ('single', 'multiple'):
                 # Forward standalone job to backend_worker
                 p_dict = json.loads(request.params) if request.params else {}
                 p_dict["webhook_url"] = os.getenv("MY_WEBHOOK_URL", "http://localhost:8000/api/jobs/webhook")

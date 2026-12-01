@@ -110,6 +110,7 @@ class UnimedPeriodoLoteStrategy(LoteStrategy):
 
     tipo_formulario = "periodo"
     rotina_sync = "4"  # OP4: importa Exames Finalizados do período do lote
+    cancelamento_local = True
 
     def _convenio(self, db, id_convenio):
         from models import Convenio

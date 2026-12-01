@@ -24,6 +24,8 @@ class LoteStrategy(ABC):
     # Convênios cujo portal endereça o lote por protocolo/capa (ex.: IPASGO
     # ConferenciaFaturamento) — frontend exibe coluna Protocolo editável.
     requer_protocolo = False
+    # True para convênios cujo lote é gerido localmente por período (sem job de cancelamento no portal).
+    cancelamento_local = False
 
     @abstractmethod
     def criar_lote(self, db, current_user, request) -> dict:

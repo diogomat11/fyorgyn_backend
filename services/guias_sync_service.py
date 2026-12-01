@@ -496,6 +496,98 @@ def _ensure_carteirinha_amil(db: Session, item: dict, user_id: int):
         return None
 
 
+def _sync_amil_op2_elegibilidade(db: Session, job, synced_counts: dict) -> int:
+    """
+    Consome o resultado da OP2 (Elegibilidade) da AMIL (id_convenio=9):
+    - Atualiza public.carteirinhas com o status ('ativo' se elegivel=True,
+      'inativo' se elegivel=False), paciente (nome_beneficiario), codigo_beneficiario,
+      codigo_benef_status (situacao do portal: ATIVO/INATIVO/NAO_ENCONTRADO) e
+      codigo_benef_validado_em.
+    - Se a carteirinha foi consultada de forma avulsa (sem carteirinha_id) e
+      foi encontrada no portal (encontrado=True), garante/cria o registro em
+      public.carteirinhas para o user_id do job.
+    """
+    from models import Carteirinha
+
+    res_data = job.result_data
+    items = []
+    if isinstance(res_data, list):
+        items = res_data
+    elif isinstance(res_data, dict):
+        data_inner = res_data.get("data")
+        if isinstance(data_inner, list):
+            items = data_inner
+        elif isinstance(data_inner, dict):
+            items = [data_inner]
+        else:
+            items = [res_data]
+
+    now_utc = datetime.now(timezone.utc)
+    updated = 0
+
+    for item in items:
+        if not isinstance(item, dict) or "elegivel" not in item:
+            continue
+        num_cart = str(item.get("carteirinha") or "").strip()
+        nome_benef = str(item.get("nome_beneficiario") or "").strip()
+        elegivel = bool(item.get("elegivel"))
+        encontrado = bool(item.get("encontrado", elegivel))
+        situacao = str(item.get("situacao") or ("ATIVO" if elegivel else "INATIVO")).strip()
+
+        cart = None
+        if job.carteirinha_id:
+            cart = db.query(Carteirinha).filter(
+                Carteirinha.id == job.carteirinha_id,
+                Carteirinha.user_id == job.user_id,
+            ).first()
+        if not cart and num_cart:
+            cart = db.query(Carteirinha).filter(
+                Carteirinha.carteirinha == num_cart,
+                Carteirinha.id_convenio == 9,
+                Carteirinha.user_id == job.user_id,
+            ).first()
+        if not cart and num_cart:
+            cart = db.query(Carteirinha).filter(
+                Carteirinha.codigo_beneficiario == num_cart,
+                Carteirinha.user_id == job.user_id,
+            ).first()
+
+        if cart:
+            cart.status = "ativo" if elegivel else "inativo"
+            cart.codigo_benef_status = situacao
+            cart.codigo_benef_validado_em = now_utc
+            if nome_benef and (not (cart.paciente or "").strip() or cart.is_temporary):
+                cart.paciente = nome_benef
+            if num_cart and not (cart.codigo_beneficiario or "").strip():
+                cart.codigo_beneficiario = num_cart
+            if num_cart and not (cart.carteirinha or "").strip():
+                cart.carteirinha = num_cart
+            updated += 1
+            synced_counts["updated"] = synced_counts.get("updated", 0) + 1
+        elif encontrado and num_cart and job.user_id:
+            nested = db.begin_nested()
+            nova = Carteirinha(
+                carteirinha=num_cart,
+                codigo_beneficiario=num_cart,
+                paciente=nome_benef or None,
+                id_convenio=9,
+                user_id=job.user_id,
+                status="ativo" if elegivel else "inativo",
+                codigo_benef_status=situacao,
+                codigo_benef_validado_em=now_utc,
+            )
+            db.add(nova)
+            try:
+                db.flush()
+                nested.commit()
+                updated += 1
+                synced_counts["inserted"] = synced_counts.get("inserted", 0) + 1
+            except IntegrityError:
+                nested.rollback()
+
+    return updated
+
+
 def _cadastrar_codigos_faturamento(db: Session, pares: list, id_convenio: int) -> int:
     """
     Cadastra o vínculo codigo_procedimento → faturamento na tabela de códigos
@@ -1734,6 +1826,8 @@ ROTINAS_NAO_IMPORTAVEIS = {
 
 def _rotina_nao_importavel(rotina) -> bool:
     r = str(rotina or "").lower().strip()
+    if r in ("op5_faturamento", "op5_importar_faturamento"):
+        return False
     return r in ROTINAS_NAO_IMPORTAVEIS or r.startswith(("op5_", "op12_"))
 
 
@@ -2109,6 +2203,32 @@ def _process_single_job(db: Session, job, synced_counts: dict) -> None:
             synced_counts["jobs_processed"] += 1
             db.commit()
             return
+
+    # Se for convênio AMIL (ID 9) — OP5 Importar Faturamento (Contas Automáticas)
+    if job.id_convenio == 9 and str(job.rotina or "").lower() in ("5", "op5", "op5_faturamento", "op5_importar_faturamento"):
+        from services.amil_faturamento_service import upsert_itens_faturamento_amil
+        upsert_itens_faturamento_amil(db, job, job.result_data, synced_counts)
+        job.result_consumed = True
+        synced_counts["jobs_processed"] += 1
+        db.commit()
+        return
+
+    # Se for convênio AMIL (ID 9) — OP6 Enviar Digitação Faturamento
+    if job.id_convenio == 9 and str(job.rotina or "").lower() in ("6", "op6", "op6_enviar_digitacao", "op6_envio_faturamento"):
+        from services.amil_faturamento_service import consumir_envio_digitacao_amil
+        consumir_envio_digitacao_amil(db, job, job.result_data, synced_counts)
+        job.result_consumed = True
+        synced_counts["jobs_processed"] += 1
+        db.commit()
+        return
+
+    # Se for convênio AMIL (ID 9) — OP2 Elegibilidade: atualiza status/paciente da carteirinha
+    if job.id_convenio == 9 and str(job.rotina or "").lower() in ("2", "op2", "op2_elegibilidade", "elegibilidade"):
+        _sync_amil_op2_elegibilidade(db, job, synced_counts)
+        job.result_consumed = True
+        synced_counts["jobs_processed"] += 1
+        db.commit()
+        return
 
     # Se for convênio Unimeds (ID 2 ou 3)
     if job.id_convenio in [2, 3]:

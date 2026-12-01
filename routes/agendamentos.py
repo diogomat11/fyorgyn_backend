@@ -1090,7 +1090,8 @@ def list_profissionais(
                 CorpoClinico.cpf.ilike(s),
                 CorpoClinico.area.ilike(s),
                 CorpoClinico.registro.ilike(s),
-                CorpoClinico.codigo_ipasgo.ilike(s)
+                CorpoClinico.codigo_ipasgo.ilike(s),
+                CorpoClinico.codigo_amil.ilike(s)
             )
         )
 
@@ -1126,6 +1127,7 @@ def list_profissionais(
             "UF": p.UF or "",
             "CBO": p.CBO or "",
             "codigo_ipasgo": p.codigo_ipasgo or "",
+            "codigo_amil": p.codigo_amil or "",
             "tipo_profissional": p.tipo_profissional or "profissional",
             "situacao": p.situacao or ""
         }
@@ -1160,6 +1162,7 @@ class ProfissionalCreateSchema(BaseModel):
     UF: Optional[str] = None
     CBO: Optional[str] = None
     codigo_ipasgo: Optional[str] = None
+    codigo_amil: Optional[str] = None
     tipo_profissional: Optional[str] = "profissional"
 
 
@@ -1178,6 +1181,7 @@ def create_profissional(
         UF=req.UF,
         CBO=req.CBO,
         codigo_ipasgo=req.codigo_ipasgo,
+        codigo_amil=req.codigo_amil,
         tipo_profissional=req.tipo_profissional,
         status="ativo",
         user_id=get_effective_user_id(current_user)
@@ -1203,6 +1207,7 @@ def create_profissional(
             "UF": new_prof.UF,
             "CBO": new_prof.CBO,
             "codigo_ipasgo": new_prof.codigo_ipasgo,
+            "codigo_amil": new_prof.codigo_amil,
             "tipo_profissional": new_prof.tipo_profissional
         }
     }
@@ -1234,6 +1239,7 @@ def update_profissional(
     prof.UF = req.UF
     prof.CBO = req.CBO
     prof.codigo_ipasgo = req.codigo_ipasgo
+    prof.codigo_amil = req.codigo_amil
     prof.tipo_profissional = req.tipo_profissional
     
     db.commit()

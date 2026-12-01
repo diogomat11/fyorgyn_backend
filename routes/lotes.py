@@ -5,7 +5,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
-from models import LoteConvenio, FaturamentoLote, Job, Carteirinha, LoteAgendamentoItem, BaseGuia
+from models import LoteConvenio, FaturamentoLote, Job, Carteirinha, LoteAgendamentoItem, BaseGuia, CorpoClinico, Procedimento, UserConvenio
 from dependencies import get_current_user, get_allowed_convenio_ids
 from typing import Optional, List
 from pydantic import BaseModel
@@ -117,7 +117,7 @@ def cancelar_lote(
     # mantêm o fluxo OP14 via worker.
     from services.lote_strategy import get_lote_strategy
     strategy = get_lote_strategy(db, lote.id_convenio)
-    cancelamento_local = (type(strategy).__name__ == "UnimedPeriodoLoteStrategy")
+    cancelamento_local = bool(getattr(strategy, "cancelamento_local", False))
 
     if not cancelamento_local and not lote.numero_lote:
         raise HTTPException(status_code=400, detail="Lote ainda não possui numero_lote gerado (ainda processando?)")
@@ -160,6 +160,23 @@ def cancelar_lote(
 
     return {"message": "Cancelamento solicitado. Itens bloqueados."}
 
+@router.get("/{id_lote}")
+def get_lote_detalhe(
+    id_lote: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    lote = db.query(LoteConvenio).filter(LoteConvenio.id_lote == id_lote).first()
+    if not lote:
+        raise HTTPException(status_code=404, detail="Lote não encontrado")
+    if not current_user.is_admin and lote.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Sem permissão para este lote.")
+    allowed_ids = get_allowed_convenio_ids(current_user)
+    if allowed_ids and lote.id_convenio not in allowed_ids:
+        raise HTTPException(status_code=403, detail="Sem permissão.")
+    return lote
+
+
 @router.get("/{id_lote}/faturamentos")
 def list_faturamentos_por_lote(
     id_lote: int,
@@ -183,29 +200,70 @@ def list_faturamentos_por_lote(
         return {"data": [], "total": 0}
     
     from sqlalchemy.orm import aliased
-    cart = aliased(Carteirinha)
-    
-    from sqlalchemy import and_
-    
+    prof = aliased(CorpoClinico)
+
     query = (
-        db.query(FaturamentoLote, cart.paciente.label("nome_beneficiario"))
-        .outerjoin(cart, and_(
-            FaturamentoLote.CodigoBeneficiario == cart.codigo_beneficiario,
-            FaturamentoLote.user_id == cart.user_id,
-            cart.id_convenio == lote.id_convenio
-        ))
+        db.query(FaturamentoLote, prof.codigo_amil.label("profissional_codigo_amil"))
+        .outerjoin(prof, FaturamentoLote.id_corpo_clinico == prof.id)
         .filter(FaturamentoLote.id_lote == lote.id_lote)
     )
     if not current_user.is_admin:
         query = query.filter(FaturamentoLote.user_id == current_user.id)
-        
+
     total = query.count()
     rows = query.order_by(FaturamentoLote.created_at.desc()).offset(skip).limit(limit).all()
-    
+
+    # Batch lookup de carteirinhas em 1 única query (evita N+1 / correlated subquery)
+    cart_map = {}
+    guia_terapia_map = {}
+    proc_fat_map = {}
+    if rows:
+        uid_filter = lote.user_id if lote.user_id is not None else current_user.id
+        carts = db.query(Carteirinha.codigo_beneficiario, Carteirinha.carteirinha, Carteirinha.paciente).filter(
+            Carteirinha.id_convenio == lote.id_convenio,
+            Carteirinha.user_id == uid_filter,
+            Carteirinha.paciente.isnot(None),
+            Carteirinha.paciente != "",
+        ).all()
+        for cod_b, num_c, pac in carts:
+            for key_raw in (cod_b, num_c):
+                k = str(key_raw or "").strip()
+                if k:
+                    cart_map.setdefault(k, pac)
+                    k_trim = k.lstrip("0")
+                    if k_trim:
+                        cart_map.setdefault(k_trim, pac)
+
+        if lote.id_convenio == 9:
+            guias_nums = list({str(fat.Guia).strip() for fat, _ in rows if fat.Guia})
+            if guias_nums:
+                q_bg = db.query(BaseGuia.guia, BaseGuia.codigo_terapia).filter(
+                    BaseGuia.id_convenio == 9,
+                    BaseGuia.guia.in_(guias_nums),
+                )
+                if lote.user_id is not None:
+                    q_bg = q_bg.filter(BaseGuia.user_id == lote.user_id)
+                for g, ter in q_bg.all():
+                    if g and ter and str(g).strip() not in guia_terapia_map:
+                        guia_terapia_map[str(g).strip()] = str(ter).strip()
+            for cod_p, fat_c in db.query(Procedimento.codigo_procedimento, Procedimento.faturamento).filter(
+                Procedimento.id_convenio == 9
+            ).all():
+                if cod_p:
+                    proc_fat_map[str(cod_p).strip()] = (str(fat_c).strip() if fat_c else "")
+
     data = []
-    for fat, nome_ben in rows:
+    for fat, prof_cod_amil in rows:
         dic = {c.name: getattr(fat, c.name) for c in fat.__table__.columns}
-        dic["nome_beneficiario"] = nome_ben or dic.get("CodigoBeneficiario", "")
+        cod_b = str(dic.get("CodigoBeneficiario") or "").strip()
+        nome_ben = cart_map.get(cod_b) or (cart_map.get(cod_b.lstrip("0")) if cod_b else None)
+        meta_benef = (fat.portal_meta or {}).get("beneficiario") if isinstance(fat.portal_meta, dict) else None
+        dic["nome_beneficiario"] = nome_ben or meta_benef or cod_b
+        dic["profissional_codigo_amil"] = prof_cod_amil
+        if lote.id_convenio == 9:
+            cod_aut = guia_terapia_map.get(str(dic.get("Guia") or "").strip())
+            dic["codigo_autorizacao"] = cod_aut
+            dic["codigo_faturamento_tabela"] = proc_fat_map.get(cod_aut) if cod_aut else None
         data.append(dic)
     
     return {"data": data, "total": total}
@@ -684,10 +742,34 @@ def abortar_anexos_lote(
     return {"message": f"{abortados} job(s) de anexo abortados. Ficaram pendentes para reprocessamento.", "abortados": abortados}
 
 
+_HORA_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
 class UpdateLoteItemRequest(BaseModel):
     status_conferencia: Optional[int] = None
     auto_envio: Optional[bool] = False
     data_realizacao: Optional[str] = None
+    hora_inicio: Optional[str] = None
+    hora_fim: Optional[str] = None
+    id_corpo_clinico: Optional[int] = None
+    cod_procedimento_fat: Optional[str] = None
+
+
+class EnviarAmilLoteRequest(BaseModel):
+    item_ids: Optional[List[int]] = None
+    enviar_observacao: bool = True
+    observacao_texto: Optional[str] = None
+
+
+def _validar_hora_hhmm(valor: Optional[str], campo: str) -> Optional[str]:
+    if valor is None:
+        return None
+    v = valor.strip()
+    if not v:
+        return None
+    if not _HORA_RE.match(v):
+        raise HTTPException(status_code=400, detail=f"Formato inválido para {campo}. Use HH:MM (00:00 a 23:59).")
+    return v
 
 @router.put("/itens/{id}")
 def update_lote_item(
@@ -715,6 +797,40 @@ def update_lote_item(
             item.dataRealizacao = date.fromisoformat(request.data_realizacao)
         except ValueError:
             raise HTTPException(status_code=400, detail="Formato de data inválido. Use AAAA-MM-DD.")
+
+    editado_amil = False
+    if request.hora_inicio is not None:
+        item.hora_inicio = _validar_hora_hhmm(request.hora_inicio, "hora_inicio")
+        editado_amil = True
+    if request.hora_fim is not None:
+        item.hora_fim = _validar_hora_hhmm(request.hora_fim, "hora_fim")
+        editado_amil = True
+    if item.hora_inicio and item.hora_fim and item.hora_fim <= item.hora_inicio:
+        raise HTTPException(status_code=400, detail="hora_fim deve ser maior que hora_inicio.")
+
+    if request.cod_procedimento_fat is not None:
+        item.cod_procedimento_fat = request.cod_procedimento_fat.strip() or None
+        editado_amil = True
+
+    if request.id_corpo_clinico is not None:
+        if request.id_corpo_clinico == 0:
+            item.id_corpo_clinico = None
+            item.profissional_nome = None
+        else:
+            q_prof = db.query(CorpoClinico).filter(CorpoClinico.id == request.id_corpo_clinico)
+            if not current_user.is_admin:
+                q_prof = q_prof.filter((CorpoClinico.user_id == current_user.id) | (CorpoClinico.user_id.is_(None)))
+            prof_obj = q_prof.first()
+            if not prof_obj:
+                raise HTTPException(status_code=404, detail="Profissional não encontrado no Corpo Clínico.")
+            item.id_corpo_clinico = prof_obj.id
+            item.profissional_nome = prof_obj.nome
+        editado_amil = True
+
+    if editado_amil:
+        meta = dict(item.portal_meta or {}) if isinstance(item.portal_meta, dict) else {}
+        meta["editado_local"] = True
+        item.portal_meta = meta
             
     if request.status_conferencia is not None:
         item.StatusConferencia = request.status_conferencia
@@ -763,3 +879,186 @@ def update_lote_item(
 
     db.commit()
     return {"message": "Item atualizado com sucesso."}
+
+
+@router.post("/{id_lote}/importar-codigos-faturamento-amil")
+def importar_codigos_faturamento_amil(
+    id_lote: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Aplica nos itens do lote AMIL o código de faturamento correspondente da guia
+    via base_guias.codigo_terapia -> public.procedimentos.faturamento (id_convenio=9)."""
+    lote = db.query(LoteConvenio).filter(LoteConvenio.id_lote == id_lote).first()
+    if not lote or lote.id_convenio != 9:
+        raise HTTPException(status_code=404, detail="Lote AMIL não encontrado.")
+    if not current_user.is_admin and lote.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Sem permissão para este lote.")
+
+    itens = db.query(FaturamentoLote).filter(FaturamentoLote.id_lote == id_lote).all()
+    if not itens:
+        return {"atualizados": 0, "sem_vinculo": 0, "message": "Lote sem itens."}
+
+    # Mapa codigo_procedimento -> faturamento da tabela procedimentos (convênio 9)
+    procs = db.query(Procedimento.codigo_procedimento, Procedimento.faturamento).filter(
+        Procedimento.id_convenio == 9,
+        Procedimento.faturamento.isnot(None),
+        Procedimento.faturamento != "",
+    ).all()
+    proc_map = {str(cod).strip(): str(fat).strip() for cod, fat in procs if cod and fat}
+
+    # Mapa guia (numeroPedido) -> codigo_terapia em base_guias
+    guias_nums = list({str(it.Guia).strip() for it in itens if it.Guia})
+    guia_terapia_map = {}
+    if guias_nums:
+        q_bg = db.query(BaseGuia.guia, BaseGuia.codigo_terapia).filter(
+            BaseGuia.id_convenio == 9,
+            BaseGuia.guia.in_(guias_nums),
+        )
+        if lote.user_id is not None:
+            q_bg = q_bg.filter(BaseGuia.user_id == lote.user_id)
+        for g, ter in q_bg.all():
+            if g and ter and str(g).strip() not in guia_terapia_map:
+                guia_terapia_map[str(g).strip()] = str(ter).strip()
+
+    atualizados = 0
+    sem_vinculo = 0
+    for it in itens:
+        ter = guia_terapia_map.get(str(it.Guia or "").strip())
+        fat_code = proc_map.get(ter) if ter else None
+        if fat_code:
+            it.cod_procedimento_fat = fat_code
+            meta = dict(it.portal_meta or {}) if isinstance(it.portal_meta, dict) else {}
+            meta["editado_local"] = True
+            it.portal_meta = meta
+            atualizados += 1
+        else:
+            sem_vinculo += 1
+
+    db.commit()
+    return {
+        "atualizados": atualizados,
+        "sem_vinculo": sem_vinculo,
+        "message": f"Códigos de faturamento aplicados em {atualizados} item(ns)"
+                   + (f" ({sem_vinculo} sem vínculo em Base Guias/Procedimentos)." if sem_vinculo else "."),
+    }
+
+
+@router.post("/{id_lote}/enviar-amil")
+def preparar_envio_amil_lote(
+    id_lote: int,
+    request: EnviarAmilLoteRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    """Valida os itens do lote AMIL e enfileira o job OP6 (op6_enviar_digitacao) no worker."""
+    lote = db.query(LoteConvenio).filter(LoteConvenio.id_lote == id_lote).first()
+    if not lote or lote.id_convenio != 9:
+        raise HTTPException(status_code=404, detail="Lote AMIL não encontrado.")
+    if not current_user.is_admin and lote.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Sem permissão para este lote.")
+
+    q = db.query(FaturamentoLote).filter(FaturamentoLote.id_lote == id_lote)
+    if request.item_ids:
+        q = q.filter(FaturamentoLote.id.in_(request.item_ids))
+    itens = q.all()
+    if not itens:
+        raise HTTPException(status_code=400, detail="Nenhum item selecionado para envio.")
+
+    prof_ids = list({it.id_corpo_clinico for it in itens if it.id_corpo_clinico})
+    prof_map = {}
+    if prof_ids:
+        for p in db.query(CorpoClinico).filter(CorpoClinico.id.in_(prof_ids)).all():
+            prof_map[p.id] = p
+
+    invalidos = []
+    itens_payload = []
+    for it in itens:
+        faltantes = []
+        if not it.dataRealizacao:
+            faltantes.append("dataRealizacao")
+        if not it.hora_inicio:
+            faltantes.append("hora_inicio")
+        if not it.hora_fim:
+            faltantes.append("hora_fim")
+        prof = prof_map.get(it.id_corpo_clinico) if it.id_corpo_clinico else None
+        if not prof:
+            faltantes.append("profissional")
+        if not (it.cod_procedimento_fat or "").strip():
+            faltantes.append("cod_procedimento_fat")
+        if faltantes:
+            invalidos.append({"id": it.id, "guia": it.Guia, "faltantes": faltantes})
+            continue
+
+        meta = it.portal_meta if isinstance(it.portal_meta, dict) else {}
+        itens_payload.append({
+            "id": it.id,
+            "detalhe_id": it.detalheId,
+            "codigo_guia": str(meta.get("codigo_guia") or it.detalheId),
+            "guia": it.Guia,
+            "senha": it.senha,
+            "data_realizacao": it.dataRealizacao.isoformat(),
+            "hora_inicio": it.hora_inicio,
+            "hora_fim": it.hora_fim,
+            "cod_procedimento_fat": it.cod_procedimento_fat.strip(),
+            "profissional": {
+                "nome": prof.nome,
+                "cpf": prof.cpf,
+                "cbo": prof.CBO,
+                "conselho": prof.conselho,
+                "registro": prof.registro,
+                "uf": prof.UF,
+                "codigo_amil": prof.codigo_amil,
+                "grau_participacao": it.grau_participacao or 12,
+            },
+        })
+
+    if invalidos:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": f"{len(invalidos)} item(ns) com campos obrigatórios incompletos antes do envio.",
+                "invalidos": invalidos[:20],
+            },
+        )
+
+    uid = lote.user_id or current_user.id
+    uconv = db.query(UserConvenio).filter(
+        UserConvenio.user_id == uid,
+        UserConvenio.id_convenio == 9,
+    ).first()
+    if not uconv or not uconv.login or not uconv.senha_criptografada:
+        raise HTTPException(status_code=400, detail="Credenciais da AMIL não configuradas para este usuário.")
+
+    cod_prestador = (lote.cod_prestador or uconv.cod_prestador or "").strip()
+    p_dict = {
+        "id_lote_interno": id_lote,
+        "cod_prestador": cod_prestador,
+        "codigoPrestador": cod_prestador,
+        "prestador": cod_prestador,
+        "login": uconv.login,
+        "senha_criptografada": uconv.senha_criptografada,
+        "strict_session_affinity": True,
+        "enviar_observacao": bool(request.enviar_observacao),
+        "observacao_texto": (request.observacao_texto or "").strip() or None,
+        "webhook_url": os.getenv("MY_WEBHOOK_URL", "http://localhost:8000/api/jobs/webhook"),
+        "itens": itens_payload,
+    }
+
+    from services.job_service import _send_jobs_to_worker
+    _send_jobs_to_worker([{
+        "carteirinha_id": None,
+        "id_convenio": 9,
+        "user_id": uid,
+        "rotina": "op6_enviar_digitacao",
+        "priority": 0,
+        "params": p_dict,
+        "max_attempts": 3,
+    }], db=db)
+
+    return {
+        "status": "queued",
+        "id_lote": id_lote,
+        "aptos_count": len(itens_payload),
+        "message": f"Job OP6 criado para enviar {len(itens_payload)} item(ns) ao portal AMIL.",
+    }
