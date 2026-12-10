@@ -103,7 +103,10 @@ def create_signed_url(bucket: str, key: str, expires_in: int = 3600) -> str:
     data = resp.json() if resp.content else {}
     signed = data.get("signedURL") or data.get("signedUrl") or ""
     if signed and signed.startswith("/"):
-        signed = f"{SUPABASE_URL}{signed}"
+        if signed.startswith("/storage/v1/"):
+            signed = f"{SUPABASE_URL}{signed}"
+        else:
+            signed = f"{_STORAGE_BASE}{signed}"
     return signed
 
 

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Header, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -16,11 +16,15 @@ router = APIRouter(
     tags=["Guias"]
 )
 
-# Rotinas internas de sistema que NÃO devem aparecer no modal de Solicitações
-_ROTINAS_SISTEMA_EVOLUIR = [
-    "op2_obterDetalhes", "op3_ListarPTS", "op5_ImportCorpoClinico",
-    "op1_importPacientes", "op6_baixarFaturados", "op4_atualizarDataPTS",
-]
+# Apenas rotinas de solicitação de autorização devem aparecer na aba Solicitações
+# quando ainda não possuem registro em public.solicitacoes. Jobs de outros tipos
+# (importação, faturamento, elegibilidade, login, etc.) nunca devem listar lá.
+_ROTINAS_SOLICITACAO = (
+    "solicitar_autorizacao",
+    "op1_autorizacao",
+    "op1_autorizar_facplan",
+    "op1_solicitar_autorizacao",
+)
 
 
 def _parse_iso_date(value):
@@ -63,6 +67,18 @@ def _solicitacao_status_conditions(status_param):
     return col.ilike(f'%{status_param}%')
 
 
+_SOLICITACAO_COL_KEYS = None
+
+
+def _get_solicitacao_col_keys():
+    global _SOLICITACAO_COL_KEYS
+    if _SOLICITACAO_COL_KEYS is None:
+        from sqlalchemy import inspect
+        from models import Solicitacao
+        _SOLICITACAO_COL_KEYS = [attr.key for attr in inspect(Solicitacao).column_attrs]
+    return _SOLICITACAO_COL_KEYS
+
+
 def _serialize_solicitacao_row(sol_obj, nome_paciente, carteirinha_numero):
     """Converte uma Solicitacao no dict consumido pela aba Solicitações.
 
@@ -70,10 +86,8 @@ def _serialize_solicitacao_row(sol_obj, nome_paciente, carteirinha_numero):
     OP11, campo DadosParaDtLiberacaoTela) — não a data de importação
     (created_at). Fallback para a criação apenas quando o portal não informou.
     """
-    from sqlalchemy import inspect
-    from models import Solicitacao
-    sol_mapper = inspect(Solicitacao)
-    s_dict = {attr.key: getattr(sol_obj, attr.key) for attr in sol_mapper.column_attrs}
+    col_keys = _get_solicitacao_col_keys()
+    s_dict = {key: getattr(sol_obj, key) for key in col_keys}
     s_dict['status_guia'] = s_dict['status_solicitacao']
     s_dict['nome_paciente'] = nome_paciente
     s_dict['carteirinha_numero'] = carteirinha_numero
@@ -93,6 +107,7 @@ def _fetch_solicitacoes_data(
     created_at_start=None, created_at_end=None, carteirinha_id=None,
     id_convenio=None, status=None, senha=None, codigo_terapia=None,
     data_solicitacao_start=None, data_solicitacao_end=None,
+    limit: Optional[int] = None, skip: int = 0, return_total: bool = False,
 ):
     """Fonte de dados da aba 'solicitacoes', compartilhada entre list_guias e
     /guias/export: jobs em andamento + solicitacoes ainda sem guia
@@ -103,6 +118,8 @@ def _fetch_solicitacoes_data(
 
     allowed_ids = get_allowed_convenio_ids(current_user)
 
+    has_solicitacao_subq = exists().where(Solicitacao.job_id == Job.id)
+
     jobs_data = []
     job_query = db.query(Job, Carteirinha.paciente.label('nome_paciente'), Carteirinha.carteirinha.label('carteirinha_numero'))\
         .outerjoin(Carteirinha, Job.carteirinha_id == Carteirinha.id)
@@ -110,8 +127,15 @@ def _fetch_solicitacoes_data(
         job_query = job_query.filter(Job.user_id == get_effective_user_id(current_user))
     if id_convenio:
         job_query = job_query.filter(Job.id_convenio == id_convenio)
-    # Excluir jobs de rotinas internas de sistema
-    job_query = job_query.filter(~Job.rotina.in_(_ROTINAS_SISTEMA_EVOLUIR))
+    elif allowed_ids:
+        job_query = job_query.filter(Job.id_convenio.in_(allowed_ids))
+    if carteirinha_id:
+        job_query = job_query.filter(Job.carteirinha_id == carteirinha_id)
+    # Apenas jobs de solicitação de autorização (e sem registro já criado em solicitacoes)
+    job_query = job_query.filter(
+        Job.rotina.in_(_ROTINAS_SOLICITACAO),
+        ~has_solicitacao_subq,
+    )
     if status:
         status_lower = status.lower()
         if "pendente" in status_lower:
@@ -122,6 +146,11 @@ def _fetch_solicitacoes_data(
             job_query = job_query.filter(Job.id == -1)
     else:
         job_query = job_query.filter(Job.status.in_(["pending", "processing", "error"]))
+    if created_at_start:
+        job_query = job_query.filter(Job.updated_at >= created_at_start)
+    if created_at_end:
+        end_dt = datetime.combine(created_at_end, datetime.min.time()) + timedelta(days=1)
+        job_query = job_query.filter(Job.updated_at < end_dt)
     # Filtro por data da solicitação: para jobs em andamento, a data da
     # solicitação é a criação do job
     if data_solicitacao_start:
@@ -146,6 +175,15 @@ def _fetch_solicitacoes_data(
         elif not isinstance(params, dict):
             params = {}
 
+        cod_terapia_job = str(
+            params.get("codigoProcedimento_aut")
+            or params.get("codigo")
+            or params.get("codigo_procedimento")
+            or ""
+        )
+        if codigo_terapia and codigo_terapia.lower() not in cod_terapia_job.lower():
+            continue
+
         status_desc = job_obj.status
         if job_obj.status == "error" and job_obj.error_message:
             status_desc = f"Erro: {job_obj.error_message}"
@@ -154,13 +192,18 @@ def _fetch_solicitacoes_data(
         elif job_obj.status == "processing":
             status_desc = "Processando"
 
+        try:
+            qtde_job = int(float(params.get("qtde") or params.get("quantidade") or params.get("qtde_solicitada") or 1))
+        except (TypeError, ValueError):
+            qtde_job = 1
+
         loc_created = localize_datetime(job_obj.created_at) if job_obj.created_at else None
         loc_updated = localize_datetime(job_obj.updated_at) if job_obj.updated_at else None
         jobs_data.append({
             "id": f"job-{job_obj.id}",
             "carteirinha_id": job_obj.carteirinha_id,
             "id_convenio": job_obj.id_convenio,
-            "cod_prestador": params.get("codigo_prestador") or "",
+            "cod_prestador": params.get("codigo_prestador") or params.get("cod_prestador") or "",
             "codigo_beneficiario": params.get("carteira") or carteirinha_numero or "",
             "guia": f"Solicitação #{job_obj.id}",
             "guia_prestador": "",
@@ -169,9 +212,9 @@ def _fetch_solicitacoes_data(
             "senha": "",
             "status_guia": status_desc,
             "validade": None,
-            "codigo_terapia": params.get("codigoProcedimento_aut") or "",
-            "nome_terapia": "Solicitação em andamento...",
-            "qtde_solicitada": int(params.get("qtde") or 1),
+            "codigo_terapia": cod_terapia_job,
+            "nome_terapia": params.get("nome_terapia") or params.get("especialidade") or "Solicitação em andamento...",
+            "qtde_solicitada": qtde_job,
             "sessoes_autorizadas": 0,
             "sessoes_realizadas": 0,
             "saldo": 0,
@@ -248,15 +291,28 @@ def _fetch_solicitacoes_data(
     if codigo_terapia:
         sol_query = sol_query.filter(Solicitacao.codigo_terapia.ilike(f'%{codigo_terapia}%'))
 
+    if limit is not None:
+        sol_total = sol_query.count()
+        total_combined = len(jobs_data) + sol_total
+        ordered_sol_q = sol_query.order_by(Solicitacao.created_at.desc())
+        if not jobs_data:
+            db_sols = ordered_sol_q.limit(limit).offset(skip).all()
+            solicitacoes_data = [_serialize_solicitacao_row(row[0], row[1], row[2]) for row in db_sols]
+            return (solicitacoes_data, total_combined) if return_total else solicitacoes_data
+        db_sols = ordered_sol_q.limit(skip + limit).all()
+        solicitacoes_data = [_serialize_solicitacao_row(row[0], row[1], row[2]) for row in db_sols]
+        combined = jobs_data + solicitacoes_data
+        combined.sort(key=lambda x: x.get("created_at") or datetime.min, reverse=True)
+        sliced = combined[skip : skip + limit]
+        return (sliced, total_combined) if return_total else sliced
+
     db_sols = sol_query.order_by(Solicitacao.created_at.desc()).all()
 
-    solicitacoes_data = []
-    for row in db_sols:
-        solicitacoes_data.append(_serialize_solicitacao_row(row[0], row[1], row[2]))
+    solicitacoes_data = [_serialize_solicitacao_row(row[0], row[1], row[2]) for row in db_sols]
 
     combined = jobs_data + solicitacoes_data
     combined.sort(key=lambda x: x.get("created_at") or datetime.min, reverse=True)
-    return combined
+    return (combined, len(combined)) if return_total else combined
 
 @router.get("/")
 def list_guias(
@@ -314,23 +370,36 @@ def list_guias(
     # (run_guias_sync_loop, a cada 5s). Antes era disparada tambem a cada request
     # aqui, o que saturava conexoes do pool do Supabase e causava lentidao.
 
-    subq_query = db.query(
-        Agendamento.numero_guia,
-        func.sum(case((Agendamento.Status == 'Confirmado', 1), else_=0)).label('q_realizadas'),
-        func.sum(case((Agendamento.Status == 'A Confirmar', 1), else_=0)).label('q_a_confirmar')
-    )
-    if not current_user.is_admin:
-        subq_query = subq_query.filter(Agendamento.user_id == get_effective_user_id(current_user))
-    subq = subq_query.group_by(Agendamento.numero_guia).subquery()
+    from dependencies import get_allowed_convenio_ids
+    allowed_ids = get_allowed_convenio_ids(current_user)
+    if id_convenio and allowed_ids and id_convenio not in allowed_ids:
+        raise HTTPException(status_code=403, detail="Sem permissão para este convênio.")
+
+    if aba == "solicitacoes":
+        guias_data, total = _fetch_solicitacoes_data(
+            db, current_user,
+            created_at_start=created_at_start,
+            created_at_end=created_at_end,
+            carteirinha_id=carteirinha_id,
+            id_convenio=id_convenio,
+            status=status,
+            senha=senha,
+            codigo_terapia=codigo_terapia,
+            data_solicitacao_start=data_solicitacao_start,
+            data_solicitacao_end=data_solicitacao_end,
+            limit=limit,
+            skip=skip,
+            return_total=True,
+        )
+        res_payload = {"data": guias_data, "total": total, "skip": skip, "limit": limit}
+        cache.set(current_user.id, "guias", cache_params, res_payload, ttl=30)
+        return res_payload
 
     query = db.query(
         BaseGuia,
-        func.coalesce(subq.c.q_realizadas, 0).label('computed_realizadas'),
-        func.coalesce(subq.c.q_a_confirmar, 0).label('computed_a_confirmar'),
         Carteirinha.paciente.label('nome_paciente'),
         Carteirinha.carteirinha.label('carteirinha_numero')
     ).select_from(BaseGuia)\
-     .outerjoin(subq, BaseGuia.guia == subq.c.numero_guia)\
      .outerjoin(Carteirinha, and_(
          BaseGuia.carteirinha_id == Carteirinha.id,
          or_(
@@ -340,16 +409,10 @@ def list_guias(
          )
      ))
     
-    # Isolation: if user has a convenio, only show guias from that convenio
-    from dependencies import get_allowed_convenio_ids
-    allowed_ids = get_allowed_convenio_ids(current_user)
-    
     if not current_user.is_admin:
         query = query.filter(BaseGuia.user_id == get_effective_user_id(current_user))
     
     if id_convenio:
-        if allowed_ids and id_convenio not in allowed_ids:
-             raise HTTPException(status_code=403, detail="Sem permissão para este convênio.")
         query = query.filter(BaseGuia.id_convenio == id_convenio)
     elif allowed_ids:
         query = query.filter(BaseGuia.id_convenio.in_(allowed_ids))
@@ -385,54 +448,97 @@ def list_guias(
 
 
 
-    if aba == "solicitacoes":
-        combined = _fetch_solicitacoes_data(
-            db, current_user,
-            created_at_start=created_at_start,
-            created_at_end=created_at_end,
-            carteirinha_id=carteirinha_id,
-            id_convenio=id_convenio,
-            status=status,
-            senha=senha,
-            codigo_terapia=codigo_terapia,
-            data_solicitacao_start=data_solicitacao_start,
-            data_solicitacao_end=data_solicitacao_end,
-        )
-        total = len(combined)
-        guias_data = combined[skip : skip + limit]
+    from sqlalchemy import inspect
+    base_guia_mapper = inspect(BaseGuia)
+    results = query.order_by(BaseGuia.created_at.desc()).limit(limit).offset(skip).all()
+
+    # Agrega agendamentos apenas para as guias da página atual (evita full-table scan em agendamentos)
+    guia_nums = list({row[0].guia for row in results if row[0].guia})
+    ag_counts = {}
+    if guia_nums:
+        ag_q = db.query(
+            Agendamento.numero_guia,
+            func.sum(case((Agendamento.Status == 'Confirmado', 1), else_=0)).label('q_realizadas'),
+            func.sum(case((Agendamento.Status == 'A Confirmar', 1), else_=0)).label('q_a_confirmar'),
+        ).filter(Agendamento.numero_guia.in_(guia_nums))
+        if not current_user.is_admin:
+            ag_q = ag_q.filter(Agendamento.user_id == get_effective_user_id(current_user))
+        for ag_row in ag_q.group_by(Agendamento.numero_guia).all():
+            ag_counts[ag_row[0]] = (int(ag_row[1] or 0), int(ag_row[2] or 0))
+
+    guias_data = []
+    for row in results:
+        guia_obj = row[0]
+        nome_paciente = row[1]
+        carteirinha_numero = row[2]
+        q_realizadas, q_a_confirmar = ag_counts.get(guia_obj.guia, (0, 0))
         
-    else:
-        from sqlalchemy import inspect
-        base_guia_mapper = inspect(BaseGuia)
-        results = query.order_by(BaseGuia.created_at.desc()).limit(limit).offset(skip).all()
-        guias_data = []
-        for row in results:
-            guia_obj = row[0]
-            q_realizadas = int(row[1] or 0)
-            q_a_confirmar = int(row[2] or 0)
-            nome_paciente = row[3]
-            carteirinha_numero = row[4]
-            
-            g_dict = {attr.key: getattr(guia_obj, attr.key) for attr in base_guia_mapper.column_attrs}
-            g_dict['sessoes_realizadas'] = q_realizadas
-            g_dict['nome_paciente'] = nome_paciente
-            g_dict['carteirinha_numero'] = carteirinha_numero
-            
-            # Localize datetimes
-            g_dict['created_at'] = localize_datetime(g_dict.get('created_at'))
-            g_dict['updated_at'] = localize_datetime(g_dict.get('updated_at'))
-            g_dict['data_autorizacao'] = localize_datetime(g_dict.get('data_autorizacao'))
-            g_dict['validade'] = localize_datetime(g_dict.get('validade'))
-            
-            auth = g_dict.get('sessoes_autorizadas') or 0
-            g_dict['saldo'] = auth - (q_realizadas + q_a_confirmar)
-            guias_data.append(g_dict)
-            
-        total = query.count()
+        g_dict = {attr.key: getattr(guia_obj, attr.key) for attr in base_guia_mapper.column_attrs}
+        g_dict['sessoes_realizadas'] = q_realizadas
+        g_dict['nome_paciente'] = nome_paciente
+        g_dict['carteirinha_numero'] = carteirinha_numero
+        
+        # Localize datetimes
+        g_dict['created_at'] = localize_datetime(g_dict.get('created_at'))
+        g_dict['updated_at'] = localize_datetime(g_dict.get('updated_at'))
+        g_dict['data_autorizacao'] = localize_datetime(g_dict.get('data_autorizacao'))
+        g_dict['validade'] = localize_datetime(g_dict.get('validade'))
+        
+        auth = g_dict.get('sessoes_autorizadas') or 0
+        g_dict['saldo'] = auth - (q_realizadas + q_a_confirmar)
+        guias_data.append(g_dict)
+        
+    total = query.count()
         
     res_payload = {"data": guias_data, "total": total, "skip": skip, "limit": limit}
     cache.set(current_user.id, "guias", cache_params, res_payload, ttl=30)
     return res_payload
+
+
+@router.get("/anexos/view")
+def view_guia_anexo(
+    storage_key: str = Query(..., description="Chave do anexo no storage (ex.: ipasgo_guias/27741200/arquivo.pdf)"),
+    nome: Optional[str] = Query(None),
+    download: bool = Query(False),
+    token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Stream autenticado de anexo de guia do IPASGO armazenado no Storage/local."""
+    import os
+    from routes.docs_rm import resolve_user_for_view
+    from services import storage_service
+    from media_utils import infer_media_type
+
+    resolve_user_for_view(token, authorization, db)
+
+    clean_key = (storage_key or "").strip().lstrip("/")
+    if not clean_key.startswith("ipasgo_guias/") or ".." in clean_key:
+        raise HTTPException(status_code=400, detail="Chave de anexo inválida.")
+
+    content = None
+    if storage_service.is_enabled():
+        try:
+            content = storage_service.get_object_bytes(storage_service.BUCKET_ANEXOS, clean_key)
+        except Exception:
+            content = None
+
+    if content is None:
+        local_path = os.path.join("uploads", "anexos", *clean_key.split("/"))
+        if os.path.isfile(local_path):
+            with open(local_path, "rb") as f:
+                content = f.read()
+
+    if content is None:
+        raise HTTPException(status_code=404, detail="Anexo ainda não sincronizado no storage. Atualize a guia para baixar.")
+
+    filename = os.path.basename(nome or clean_key).replace('"', "")
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=content,
+        media_type=infer_media_type(filename),
+        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+    )
 
 @router.get("/export")
 def export_guias(
@@ -440,6 +546,9 @@ def export_guias(
     created_at_end: Optional[str] = Query(None, description="End Date (YYYY-MM-DD)"),
     data_solicitacao_start: Optional[str] = Query(None, description="Data Solicitação início (YYYY-MM-DD)"),
     data_solicitacao_end: Optional[str] = Query(None, description="Data Solicitação fim (YYYY-MM-DD)"),
+    data_autorizacao_start: Optional[str] = Query(None, description="Data Autorização início (YYYY-MM-DD)"),
+    data_autorizacao_end: Optional[str] = Query(None, description="Data Autorização fim (YYYY-MM-DD)"),
+    guia: Optional[str] = Query(None, description="Filter by Guia"),
     carteirinha_id: Optional[int] = Query(None, description="Filter by Carteirinha ID"),
     id_convenio: Optional[int] = Query(None, description="Filter by Convenio ID"),
     aba: Optional[str] = Query(None, description="Filter by ABA (autorizadas/solicitacoes)"),
@@ -521,11 +630,24 @@ def export_guias(
             query = query.filter(BaseGuia.id_convenio.in_(allowed_ids))
 
         if created_at_start:
-            query = query.filter(BaseGuia.updated_at >= created_at_start)
+            dt_ini = _parse_iso_date(created_at_start)
+            if dt_ini:
+                query = query.filter(BaseGuia.updated_at >= dt_ini)
         if created_at_end:
-            # Add one day to include full end date
-            end_dt = datetime.strptime(created_at_end, '%Y-%m-%d').date() + timedelta(days=1)
-            query = query.filter(BaseGuia.updated_at <= str(end_dt))
+            dt_fim = _parse_iso_date(created_at_end)
+            if dt_fim:
+                end_dt = datetime.combine(dt_fim, datetime.min.time()) + timedelta(days=1)
+                query = query.filter(BaseGuia.updated_at < end_dt)
+        if data_autorizacao_start:
+            dt_aut_ini = _parse_iso_date(data_autorizacao_start)
+            if dt_aut_ini:
+                query = query.filter(BaseGuia.data_autorizacao >= dt_aut_ini)
+        if data_autorizacao_end:
+            dt_aut_fim = _parse_iso_date(data_autorizacao_end)
+            if dt_aut_fim:
+                query = query.filter(BaseGuia.data_autorizacao <= dt_aut_fim)
+        if guia:
+            query = query.filter(BaseGuia.guia.ilike(f'%{guia.strip()}%'))
         if carteirinha_id:
             query = query.filter(BaseGuia.carteirinha_id == carteirinha_id)
         if status:
@@ -536,7 +658,13 @@ def export_guias(
             query = query.filter(BaseGuia.codigo_terapia.ilike(f'%{codigo_terapia}%'))
             
         if aba == "autorizadas":
-            query = query.filter(BaseGuia.status_guia.ilike('%autorizad%'))
+            from sqlalchemy import or_
+            query = query.filter(
+                or_(
+                    BaseGuia.status_guia.ilike('%autorizad%'),
+                    BaseGuia.status_guia.ilike('%liberad%')
+                )
+            )
 
         count = 0
         if aba == "solicitacoes":

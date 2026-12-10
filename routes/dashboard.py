@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, BackgroundTasks
 from sqlalchemy.orm import Session
 from database import get_db
 from models import Job, Carteirinha, BaseGuia
-from sqlalchemy import func, case
+from sqlalchemy import func, case, and_, or_, exists
 
 router = APIRouter(
     prefix="/dashboard",
@@ -12,11 +12,22 @@ router = APIRouter(
 from dependencies import get_current_user, get_effective_user_id
 
 from typing import Optional
+from datetime import date, datetime, timedelta
 
 @router.get("/stats")
 def get_dashboard_stats(
     background_tasks: BackgroundTasks,
     id_convenio: Optional[int] = None,
+    carteirinha_id: Optional[int] = None,
+    senha: Optional[str] = None,
+    codigo_terapia: Optional[str] = None,
+    guia: Optional[str] = None,
+    created_at_start: Optional[date] = None,
+    created_at_end: Optional[date] = None,
+    data_solicitacao_start: Optional[date] = None,
+    data_solicitacao_end: Optional[date] = None,
+    data_autorizacao_start: Optional[date] = None,
+    data_autorizacao_end: Optional[date] = None,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user)
 ):
@@ -25,7 +36,17 @@ def get_dashboard_stats(
     uid = get_effective_user_id(current_user)
 
     cache_params = {
-        "id_convenio": id_convenio
+        "id_convenio": id_convenio,
+        "carteirinha_id": carteirinha_id,
+        "senha": senha,
+        "codigo_terapia": codigo_terapia,
+        "guia": guia,
+        "created_at_start": str(created_at_start) if created_at_start else None,
+        "created_at_end": str(created_at_end) if created_at_end else None,
+        "data_solicitacao_start": str(data_solicitacao_start) if data_solicitacao_start else None,
+        "data_solicitacao_end": str(data_solicitacao_end) if data_solicitacao_end else None,
+        "data_autorizacao_start": str(data_autorizacao_start) if data_autorizacao_start else None,
+        "data_autorizacao_end": str(data_autorizacao_end) if data_autorizacao_end else None,
     }
     
     # Auto-sincronizar antes do dashboard em background para não travar
@@ -65,6 +86,31 @@ def get_dashboard_stats(
         cart_query = cart_query.filter(Carteirinha.id_convenio.in_(allowed_ids))
         guia_query = guia_query.filter(BaseGuia.id_convenio.in_(allowed_ids))
         job_query = job_query.filter(Job.id_convenio.in_(allowed_ids))
+
+    guia_query = guia_query.filter(
+        or_(
+            BaseGuia.status_guia.ilike('%autorizad%'),
+            BaseGuia.status_guia.ilike('%liberad%')
+        )
+    )
+    if carteirinha_id:
+        cart_query = cart_query.filter(Carteirinha.id == carteirinha_id)
+        guia_query = guia_query.filter(BaseGuia.carteirinha_id == carteirinha_id)
+    if senha:
+        guia_query = guia_query.filter(BaseGuia.senha.ilike(f'%{senha}%'))
+    if codigo_terapia:
+        guia_query = guia_query.filter(BaseGuia.codigo_terapia.ilike(f'%{codigo_terapia}%'))
+    if guia:
+        guia_query = guia_query.filter(BaseGuia.guia.ilike(f'%{guia.strip()}%'))
+    if created_at_start:
+        guia_query = guia_query.filter(BaseGuia.updated_at >= created_at_start)
+    if created_at_end:
+        end_dt = datetime.combine(created_at_end, datetime.min.time()) + timedelta(days=1)
+        guia_query = guia_query.filter(BaseGuia.updated_at < end_dt)
+    if data_autorizacao_start:
+        guia_query = guia_query.filter(BaseGuia.data_autorizacao >= data_autorizacao_start)
+    if data_autorizacao_end:
+        guia_query = guia_query.filter(BaseGuia.data_autorizacao <= data_autorizacao_end)
     
     total_carteirinhas = cart_query.count()
     total_guias = guia_query.count()
@@ -77,12 +123,45 @@ def get_dashboard_stats(
     
     # Obter contagens de solicitações por status
     from models import Solicitacao
-    sol_query = db.query(Solicitacao).filter(Solicitacao.user_id == uid)
-    
+    has_base_guia_subq = exists().where(
+        and_(
+            BaseGuia.guia == Solicitacao.guia,
+            BaseGuia.id_convenio == Solicitacao.id_convenio,
+            BaseGuia.codigo_terapia == Solicitacao.codigo_terapia,
+            or_(
+                BaseGuia.user_id == Solicitacao.user_id,
+                BaseGuia.user_id.is_(None)
+            )
+        )
+    )
+    sol_query = db.query(Solicitacao).filter(
+        Solicitacao.user_id == uid,
+        Solicitacao.base_guia_id.is_(None),
+        ~has_base_guia_subq
+    )
+
     if id_convenio:
         sol_query = sol_query.filter(Solicitacao.id_convenio == id_convenio)
     elif allowed_ids:
         sol_query = sol_query.filter(Solicitacao.id_convenio.in_(allowed_ids))
+
+    if carteirinha_id:
+        sol_query = sol_query.filter(Solicitacao.carteirinha_id == carteirinha_id)
+    if senha:
+        sol_query = sol_query.filter(Solicitacao.senha.ilike(f'%{senha}%'))
+    if codigo_terapia:
+        sol_query = sol_query.filter(Solicitacao.codigo_terapia.ilike(f'%{codigo_terapia}%'))
+    if guia:
+        sol_query = sol_query.filter(Solicitacao.guia.ilike(f'%{guia.strip()}%'))
+    if created_at_start:
+        sol_query = sol_query.filter(Solicitacao.updated_at >= created_at_start)
+    if created_at_end:
+        end_dt = datetime.combine(created_at_end, datetime.min.time()) + timedelta(days=1)
+        sol_query = sol_query.filter(Solicitacao.updated_at < end_dt)
+    if data_solicitacao_start:
+        sol_query = sol_query.filter(Solicitacao.data_solicitacao >= data_solicitacao_start)
+    if data_solicitacao_end:
+        sol_query = sol_query.filter(Solicitacao.data_solicitacao <= data_solicitacao_end)
         
     sol_status_counts = sol_query.group_by(Solicitacao.status_solicitacao).with_entities(
         Solicitacao.status_solicitacao, func.count(Solicitacao.id)

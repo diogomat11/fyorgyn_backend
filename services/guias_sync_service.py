@@ -728,6 +728,7 @@ def bulk_upsert_guias_from_json(
             "guia": guia_num,
             "guia_prestador": item.get("guia_prestador"),
             "historico_observacoes": item.get("historico_observacoes"),
+            "anexos_guia": item.get("anexos_guia"),
             "codigo_terapia": codigo_terapia_val,
             "nome_terapia": item.get("nome_terapia"),
             "senha": str(item.get("senha", "")).strip() if item.get("senha") else None,
@@ -781,9 +782,10 @@ def bulk_upsert_guias_from_json(
     
     for r in records:
         if is_authorized_status(r["status_guia"], id_convenio):
-            # historico_observacoes existe apenas em solicitacoes; a guia
-            # autorizada sai da fila e não persiste a coluna (BaseGuia não a tem)
+            # historico_observacoes e anexos_guia existem apenas em solicitacoes; a guia
+            # autorizada sai da fila e não persiste as colunas (BaseGuia não as tem)
             r.pop("historico_observacoes", None)
+            r.pop("anexos_guia", None)
             authorized_records.append(r)
         else:
             non_authorized_records.append(r)
@@ -1005,7 +1007,7 @@ def bulk_upsert_guias_from_json(
                     conflict_sol.job_id = job_id or conflict_sol.job_id
                     for key_attr in ["senha", "validade", "qtde_solicitada", "sessoes_autorizadas",
                                      "nome_terapia", "codigo_beneficiario", "data_solicitacao", "data_autorizacao",
-                                     "guia_prestador", "historico_observacoes"]:
+                                     "guia_prestador", "historico_observacoes", "anexos_guia"]:
                         if record.get(key_attr) is not None:
                             setattr(conflict_sol, key_attr, record[key_attr])
                     conflict_sol.status_solicitacao = record["status_guia"]
@@ -1016,7 +1018,7 @@ def bulk_upsert_guias_from_json(
                     existing_sol.guia = record["guia"]
                     for key_attr in ["senha", "validade", "qtde_solicitada", "sessoes_autorizadas",
                                      "nome_terapia", "codigo_beneficiario", "data_solicitacao", "data_autorizacao",
-                                     "guia_prestador", "historico_observacoes"]:
+                                     "guia_prestador", "historico_observacoes", "anexos_guia"]:
                         if record.get(key_attr) is not None:
                             setattr(existing_sol, key_attr, record[key_attr])
                     existing_sol.status_solicitacao = record["status_guia"]
@@ -1035,6 +1037,7 @@ def bulk_upsert_guias_from_json(
                     guia=record["guia"],
                     guia_prestador=record.get("guia_prestador"),
                     historico_observacoes=record.get("historico_observacoes"),
+                    anexos_guia=record.get("anexos_guia"),
                     codigo_terapia=record["codigo_terapia"],
                     nome_terapia=record["nome_terapia"],
                     qtde_solicitada=record["qtde_solicitada"],
@@ -1066,7 +1069,7 @@ def bulk_upsert_guias_from_json(
                     if raced_sol:
                         for key_attr in ["senha", "validade", "qtde_solicitada", "sessoes_autorizadas",
                                          "nome_terapia", "codigo_beneficiario", "data_solicitacao", "data_autorizacao",
-                                         "guia_prestador", "historico_observacoes"]:
+                                         "guia_prestador", "historico_observacoes", "anexos_guia"]:
                             if record.get(key_attr) is not None:
                                 setattr(raced_sol, key_attr, record[key_attr])
                         raced_sol.status_solicitacao = record["status_guia"]

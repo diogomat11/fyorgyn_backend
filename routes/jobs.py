@@ -23,6 +23,71 @@ router = APIRouter(
     tags=["Jobs"]
 )
 
+_ROTINAS_SYNC_GRUPOS = (
+    {"5", "op5", "op5_faturamento", "op5_importar_faturamento"},
+    {"17", "op17_importar_conferencia"},
+    {"4", "op4", "op4_lote", "op4_importar_faturamento"},
+)
+
+
+def _verificar_job_sync_lote_ativo(
+    db: Session,
+    user_id: int,
+    id_convenio: int,
+    rotina: Optional[str],
+    params_raw,
+) -> None:
+    """Bloqueia novo job de sincronização se o mesmo lote já tiver job ativo ou com < 3 tentativas."""
+    rotina_norm = str(rotina or "").strip().lower()
+    rotinas_grupo = next((g for g in _ROTINAS_SYNC_GRUPOS if rotina_norm in g), None)
+    if not rotinas_grupo:
+        return
+
+    try:
+        p_req = json.loads(params_raw) if isinstance(params_raw, str) else (params_raw or {})
+    except Exception:
+        return
+    if not isinstance(p_req, dict):
+        return
+
+    lote_id = p_req.get("id_lote_interno") or p_req.get("id_lote")
+    numero_lote = p_req.get("numero_lote")
+    if lote_id is None and numero_lote is None:
+        return
+
+    from sqlalchemy import and_, func, or_
+    candidatos = db.query(Job).filter(
+        Job.user_id == user_id,
+        Job.id_convenio == id_convenio,
+        Job.rotina.in_(list(rotinas_grupo)),
+        or_(
+            Job.status.in_(["pending", "processing", "running"]),
+            and_(Job.status == "error", func.coalesce(Job.attempts, 0) < 3),
+        ),
+    ).all()
+
+    for cand in candidatos:
+        try:
+            p_cand = json.loads(cand.params) if isinstance(cand.params, str) else (cand.params or {})
+        except Exception:
+            continue
+        if not isinstance(p_cand, dict):
+            continue
+        cand_lote_id = p_cand.get("id_lote_interno") or p_cand.get("id_lote")
+        mesmo_lote = (
+            lote_id is not None and cand_lote_id is not None and str(cand_lote_id) == str(lote_id)
+        ) or (
+            lote_id is None and numero_lote is not None and str(p_cand.get("numero_lote") or "") == str(numero_lote)
+        )
+        if mesmo_lote:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Já existe uma sincronização em andamento ou aguardando retentativa para este lote "
+                    f"(Job #{cand.id}, status={cand.status}, tentativas={cand.attempts or 0}/3)."
+                ),
+            )
+
 def get_evoluir_session(db: Session, user_id: int) -> requests.Session:
     uconv = db.query(UserConvenio).filter(
         UserConvenio.user_id == user_id,
@@ -219,6 +284,17 @@ def create_jobs(
                 db, target_convenio_id, get_effective_user_id(current_user), _dt_ini, _dt_fim)
             _p["id_lote"] = _lote.id_lote
             request.params = json.dumps(_p)
+
+    # Bloqueio de duplicidade para sincronização de lote (evita double-click / corrida):
+    # impede novo job se já houver outro pending/processing/running ou error com attempts < 3.
+    if target_convenio_id and request.params:
+        _verificar_job_sync_lote_ativo(
+            db,
+            user_id=get_effective_user_id(current_user),
+            id_convenio=target_convenio_id,
+            rotina=request.rotina,
+            params_raw=request.params,
+        )
 
     # Interceptar e baixar URLs do Evoluir
     if request.params:
@@ -463,6 +539,35 @@ def create_jobs(
                 status_code=400,
                 detail="Para criar o job da OP15, informe 'guia' e 'observacao' (texto da justificativa)."
             )
+
+    # Validação para OP22 do IPASGO (gerenciamento de anexos da guia no regulador)
+    if request.rotina in ['22', 'op22_gerenciar_anexo_guia']:
+        try:
+            p_dict = json.loads(request.params) if request.params else {}
+        except Exception:
+            p_dict = {}
+        acao_op22 = str(p_dict.get("acao") or "").strip().lower()
+        if not p_dict.get("guia") or acao_op22 not in ('excluir', 'anexar', 'trocar'):
+            raise HTTPException(
+                status_code=400,
+                detail="Para criar o job da OP22, informe 'guia' e 'acao' ('excluir', 'anexar' ou 'trocar')."
+            )
+        if acao_op22 in ('excluir', 'trocar') and not (p_dict.get("arquivo_antigo") or p_dict.get("nome_arquivo")):
+            raise HTTPException(
+                status_code=400,
+                detail="Para excluir ou trocar anexo na OP22, informe o nome do arquivo a remover."
+            )
+        if acao_op22 in ('anexar', 'trocar'):
+            if not (p_dict.get("caminho_arquivo") or p_dict.get("url_arquivo")):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Para anexar ou trocar na OP22, informe 'caminho_arquivo' (arquivo ou URL)."
+                )
+            if not p_dict.get("cod_tipo_anexo"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Para anexar ou trocar na OP22, informe 'cod_tipo_anexo' (1, 33 ou 72)."
+                )
 
     # Validação para OP10 do IPASGO (importar recurso de glosa por protocolo)
     if request.rotina in ['10', 'op10_recurso_glosa']:
@@ -740,7 +845,8 @@ def create_jobs(
             '17', 'op17_importar_conferencia',
             '18', 'op18_conferir_faturamento',
             '19', 'op19_anexar_arquivo_guia',
-            '21', 'op21_anexar_recurso_glosa'
+            '21', 'op21_anexar_recurso_glosa',
+            '22', 'op22_gerenciar_anexo_guia'
             # OP6/OP7 (rotinas '6'/'7') INATIVAS: endpoints LoadDetalhes e
             # ModificarDetalhe substituídos pelo módulo ConferenciaFaturamento (OPs 17/18).
         ]) or (target_convenio == 100 and request.rotina in [
@@ -910,7 +1016,27 @@ def create_jobs(
         cache.invalidate_tenant(current_user.id)
     except Exception as e:
         print(f"Error invalidating cache in create_jobs: {e}")
-    return {"message": f"Created/Queued jobs", "count": created_count}
+
+    # Import manual substitui job de re-checagem pendente do mesmo tenant:
+    # a corrida reconcile × clique criava dois jobs quase simultâneos da mesma
+    # rotina (incidente 2026-12-01 13:03, jobs #29240 automático × #29241 manual).
+    superseded_reconcile = 0
+    try:
+        from services.solicitacao_reconcile_service import supersede_pending_reconcile_jobs
+        superseded_reconcile = supersede_pending_reconcile_jobs(
+            db, current_user.id, target_convenio, request.rotina
+        )
+        if superseded_reconcile:
+            try:
+                from cache import cache
+                cache.invalidate_tenant(current_user.id)
+            except Exception:
+                pass
+    except Exception as e_supersede:
+        print(f"Error superseding reconcile job in create_jobs: {e_supersede}")
+
+    return {"message": f"Created/Queued jobs", "count": created_count,
+            "superseded_reconcile": superseded_reconcile}
 
 def _import_fature_batch_sync(
     content: bytes,
@@ -1099,7 +1225,7 @@ def _import_caesan_sync(content: bytes, filename: str, db: Session, current_user
 
     from dependencies import get_allowed_convenio_ids
     from services.solicitacao_strategy import resolver_strategy_do_convenio
-    from services.job_service import _send_jobs_to_worker
+    from services.job_service import _send_jobs_to_worker_with_ids
 
     ID_CONVENIO_CAESAN = 16
 
@@ -1271,8 +1397,10 @@ def _import_caesan_sync(content: bytes, filename: str, db: Session, current_user
             errors.append(f"Linha {linha}: {e}")
 
     if jobs_payload:
-        _send_jobs_to_worker(jobs_payload, db=db)
-        strategy._criar_solicitacoes_pendentes(current_user.id, jobs_payload[0], count=len(jobs_payload))
+        created_ids = _send_jobs_to_worker_with_ids(jobs_payload, db=db)
+        strategy._criar_solicitacoes_pendentes(
+            current_user.id, jobs_payload[0], count=len(jobs_payload), job_ids=created_ids
+        )
 
     try:
         from cache import cache

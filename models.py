@@ -207,6 +207,9 @@ class Solicitacao(Base):
     # Histórico de observações da guia no regulador (IPASGO/OP11):
     # [{data_hora, usuario, login, observacao, libera_pendente_doc, ...}]
     historico_observacoes = Column(JSONB, nullable=True)
+    # Anexos ativos da guia no regulador (IPASGO/OP11 /File/GetAllFiles):
+    # [{nome, desc_tipo_anexo, id_tipo_anexo, data, tamanho, usuario}]
+    anexos_guia = Column(JSONB, nullable=True)
     
     # Dados do formulário
     id_profissional = Column(Text, nullable=True)
