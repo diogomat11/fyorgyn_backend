@@ -319,8 +319,12 @@ def reverter_conciliacao(
             fat_query = fat_query.filter(FaturamentoLote.user_id == current_user.id)
             
         fat_items = fat_query.all()
-        
+
+        # Status anterior ao reset (para o consumer da OP18 reverter em caso de
+        # recusa do portal, ex.: guia com prazo de faturamento expirado)
+        fat_status_anterior = {}
         for fat in fat_items:
+            fat_status_anterior[fat.detalheId] = fat.status_conferencia
             # Resetar dados do faturamento
             fat.agendamento_id = None
             fat.dataRealizacao = None
@@ -355,6 +359,7 @@ def reverter_conciliacao(
                         "idServico": fat.detalheId,
                         "idDetalhe": None,
                         "status": "Pendente",  # Retorna para Pendente no portal
+                        "statusAnterior": fat_status_anterior.get(fat.detalheId),
                         "dataRealizacao": None,
                     } for fat in itens_faturamento_revertidos
                 ]
@@ -363,9 +368,9 @@ def reverter_conciliacao(
             user_id=current_user.id
         )
         db.add(new_job)
-        
+
     db.commit()
-    
+
     return {
         "message": f"Reversão concluída: {len(itens_faturamento_revertidos)} itens desvinculados.",
         "revertidos": len(itens_faturamento_revertidos)
@@ -460,30 +465,34 @@ def conciliar_lote(
     
     count_conciliados = 0
     itens_conciliados = []
-    
+    # Status anterior ao update otimista ('A'): o consumer da OP18 usa para
+    # reverter o item se o portal recusar a conferência (ex.: prazo expirado)
+    fat_status_anterior = {}
+
     for fat in fat_items:
         if not fat.Guia:
             continue
-            
+
         key = (fat.CodigoBeneficiario, fat.Guia)
         candidates = ag_map.get(key, [])
-        
+
         if not candidates:
             # Tentar fallback (agendamento com carteirinha inválida mas com a mesma Guia)
             candidates = ag_map.get((None, fat.Guia), [])
-        
+
         if candidates:
             lai, ag = candidates.pop(0)
-            
+
+            fat_status_anterior[fat.detalheId] = fat.status_conferencia
             fat.agendamento_id = ag.id_agendamento
             fat.dataRealizacao = ag.data
             fat.StatusConferencia = 67
             fat.status_conferencia = "A"
             fat.StatusConciliacao = "Conciliado"
-            
+
             lai.status_conciliacao = "Conciliado"
             lai.id_faturamento_lote = fat.id
-            
+
             count_conciliados += 1
             itens_conciliados.append(fat)
             
@@ -508,6 +517,7 @@ def conciliar_lote(
                         "idServico": fat.detalheId,
                         "idDetalhe": None,
                         "status": "Aceito",
+                        "statusAnterior": fat_status_anterior.get(fat.detalheId),
                         "dataRealizacao": fat.dataRealizacao.strftime("%d/%m/%Y") if fat.dataRealizacao else None,
                     } for fat in itens_conciliados
                 ]
@@ -516,9 +526,9 @@ def conciliar_lote(
             user_id=current_user.id
         )
         db.add(new_job)
-    
+
     db.commit()
-    
+
     return {
         "message": f"Conciliação concluída: {count_conciliados} vinculados, {total_ag_pendentes} itens pendentes no lote.",
         "conciliados": count_conciliados,
@@ -555,6 +565,9 @@ def conciliar_manual(
                 raise HTTPException(status_code=400, detail=f"Agendamento não apto: {status_ver['texto']}")
     
     # Vincular
+    # Status anterior ao update otimista ('A'): o consumer da OP18 reverte
+    # para esta letra se o portal recusar a conferência
+    status_anterior = fat.status_conferencia
     fat.agendamento_id = ag.id_agendamento
     fat.dataRealizacao = request.data_realizacao if request.data_realizacao else ag.data
     fat.StatusConferencia = 67
@@ -584,15 +597,16 @@ def conciliar_manual(
                     "idServico": fat.detalheId,
                     "idDetalhe": None,
                     "status": "Aceito",
+                    "statusAnterior": status_anterior,
                     "dataRealizacao": fat.dataRealizacao.strftime("%d/%m/%Y") if fat.dataRealizacao else None,
                 }),
                 status="pending",
                 user_id=current_user.id
             )
             db.add(new_job)
-    
+
     db.commit()
-    
+
     return {"message": "Conciliação manual realizada com sucesso."}
 
 @router.put("/editar-item/{id_faturamento_lote}")
@@ -638,6 +652,9 @@ def editar_item(
             guia_obj = db.query(BaseGuia).filter(BaseGuia.guia == ag.numero_guia).first()
             status_ver = compute_status_verificacao(ag.data, guia_obj, ag.numero_guia)
             if status_ver["apto"]:
+                # Status anterior ao update otimista ('A') — reverto no consumer
+                # da OP18 se o portal recusar a conferência
+                status_anterior = fat.status_conferencia
                 fat.agendamento_id = ag.id_agendamento
                 fat.dataRealizacao = ag.data
                 fat.StatusConferencia = 67
@@ -676,15 +693,16 @@ def editar_item(
                     "idServico": fat.detalheId,
                     "idDetalhe": None,
                     "status": "Aceito",
+                    "statusAnterior": status_anterior,
                     "dataRealizacao": fat.dataRealizacao.strftime("%d/%m/%Y") if fat.dataRealizacao else None,
                 }),
                 status="pending",
                 user_id=current_user.id
             )
             db.add(new_job)
-            
+
     db.commit()
-    
+
     return {
         "message": "Item atualizado.",
         "auto_conciliado": conciliado,
@@ -817,7 +835,10 @@ def conciliar_manual_por_agendamento(
     
     if fat.agendamento_id:
         raise HTTPException(status_code=400, detail="Este item de faturamento já está conciliado.")
-    
+
+    # Status anterior ao update otimista ('A'): o consumer da OP18 reverte
+    # para esta letra se o portal recusar a conferência
+    status_anterior = fat.status_conferencia
     fat.agendamento_id = ag.id_agendamento
     fat.dataRealizacao = request.data_realizacao if request.data_realizacao else ag.data
     fat.StatusConferencia = 67
@@ -846,13 +867,14 @@ def conciliar_manual_por_agendamento(
                     "idServico": fat.detalheId,
                     "idDetalhe": None,
                     "status": "Aceito",
+                    "statusAnterior": status_anterior,
                     "dataRealizacao": fat.dataRealizacao.strftime("%d/%m/%Y") if fat.dataRealizacao else None,
                 }),
                 status="pending",
                 user_id=current_user.id
             )
             db.add(new_job)
-            
+
     db.commit()
     return {"message": "Conciliação manual realizada com sucesso."}
 
@@ -898,7 +920,11 @@ def delete_lote_agendamento(
                 fat_query = fat_query.filter(FaturamentoLote.user_id == current_user.id)
                 
             fat_items = fat_query.all()
+            # Status anterior ao reset (para o consumer da OP18 reverter em caso
+            # de recusa do portal, ex.: guia com prazo de faturamento expirado)
+            fat_status_anterior = {}
             for fat in fat_items:
+                fat_status_anterior[fat.detalheId] = fat.status_conferencia
                 fat.agendamento_id = None
                 fat.dataRealizacao = None
                 fat.StatusConferencia = 78  # Não Conferido
@@ -921,6 +947,7 @@ def delete_lote_agendamento(
                             "idServico": fat.detalheId,
                             "idDetalhe": None,
                             "status": "Pendente",  # Retorna para Pendente no portal
+                            "statusAnterior": fat_status_anterior.get(fat.detalheId),
                             "dataRealizacao": None,
                         } for fat in itens_faturamento_revertidos
                     ]

@@ -242,11 +242,8 @@ def _fallback_codigo_faturamento(db: Session, guia: Optional[str], user_id: Opti
     return (proc[0] or "").strip() or None if proc else None
 
 
-def upsert_itens_faturamento_amil(db: Session, job, res_data: dict, synced_counts: dict) -> None:
-    """Consome resultado da OP5 AMIL e popula public.faturamento_lotes."""
-    if not isinstance(res_data, dict):
-        return
-    res_data = _desempacotar_resultado(res_data)
+def _executar_upsert_itens_amil(db: Session, job, res_data: dict) -> tuple[int, int, int]:
+    """Executa uma tentativa transacional de upsert da OP5 AMIL."""
     itens = res_data.get("itens") or []
     p_params = _parse_params(job)
 
@@ -255,7 +252,7 @@ def upsert_itens_faturamento_amil(db: Session, job, res_data: dict, synced_count
 
     if not itens:
         db.commit()
-        return
+        return 0, 0, lote.id_lote
 
     from services.guias_sync_service import _ensure_carteirinha_amil
 
@@ -309,8 +306,15 @@ def upsert_itens_faturamento_amil(db: Session, job, res_data: dict, synced_count
 
             if not editado_local:
                 existente.dataRealizacao = data_real
-                existente.hora_inicio = item.get("hora_inicio") or existente.hora_inicio
-                existente.hora_fim = item.get("hora_fim") or existente.hora_fim
+                h_ini_portal = (item.get("hora_inicio") or "").strip()
+                h_fim_portal = (item.get("hora_fim") or "").strip()
+                portal_horario_invalido = bool(h_ini_portal and h_fim_portal and h_fim_portal <= h_ini_portal)
+                local_horario_valido = bool(
+                    existente.hora_inicio and existente.hora_fim and existente.hora_fim > existente.hora_inicio
+                )
+                if not (portal_horario_invalido and local_horario_valido):
+                    existente.hora_inicio = h_ini_portal or existente.hora_inicio
+                    existente.hora_fim = h_fim_portal or existente.hora_fim
                 if cod_fat:
                     existente.cod_procedimento_fat = cod_fat
                 if prof_obj:
@@ -318,6 +322,8 @@ def upsert_itens_faturamento_amil(db: Session, job, res_data: dict, synced_count
                 if prof_nome:
                     existente.profissional_nome = prof_nome
 
+            if editado_local or portal_meta.get("cbo") is None:
+                portal_meta.pop("cbo", None)
             meta_atual.update(portal_meta)
             existente.portal_meta = meta_atual
             existente.id_lote = lote.id_lote
@@ -366,13 +372,31 @@ def upsert_itens_faturamento_amil(db: Session, job, res_data: dict, synced_count
             inseridos += 1
 
     db.commit()
-    synced_counts["inserted"] = synced_counts.get("inserted", 0) + inseridos
-    synced_counts["updated"] = synced_counts.get("updated", 0) + atualizados
-    print(f"[SYNC] Job {job.id} AMIL OP5: {inseridos} inseridos, {atualizados} atualizados (lote {lote.id_lote}).")
+    return inseridos, atualizados, lote.id_lote
+
+
+def upsert_itens_faturamento_amil(db: Session, job, res_data: dict, synced_counts: dict) -> None:
+    """Consome resultado da OP5 AMIL e popula public.faturamento_lotes (resiliente a corrida)."""
+    if not isinstance(res_data, dict):
+        return
+    res_data = _desempacotar_resultado(res_data)
+
+    from sqlalchemy.exc import IntegrityError
+    for tentativa in range(2):
+        try:
+            inseridos, atualizados, lote_id = _executar_upsert_itens_amil(db, job, res_data)
+            synced_counts["inserted"] = synced_counts.get("inserted", 0) + inseridos
+            synced_counts["updated"] = synced_counts.get("updated", 0) + atualizados
+            print(f"[SYNC] Job {job.id} AMIL OP5: {inseridos} inseridos, {atualizados} atualizados (lote {lote_id}).")
+            return
+        except IntegrityError:
+            db.rollback()
+            if tentativa == 1:
+                raise
 
 
 def consumir_envio_digitacao_amil(db: Session, job, res_data: dict, synced_counts: dict) -> None:
-    """Consome resultado da OP6 (op6_enviar_digitacao): atualiza situacao_portal='DIGITADO' e valor."""
+    """Consome resultado da OP6 (op6_enviar_digitacao): atualiza status e dados pós-PUT do portal."""
     if not isinstance(res_data, dict):
         return
     if isinstance(res_data.get("data"), dict) and "itens_sucesso" in res_data["data"]:
@@ -400,14 +424,39 @@ def consumir_envio_digitacao_amil(db: Session, job, res_data: dict, synced_count
         item = por_id.get(s.get("id")) or por_det.get(s.get("detalhe_id"))
         if not item:
             continue
-        item.situacao_portal = "DIGITADO"
-        item.status_conferencia = "A"
-        item.StatusConferencia = 67
+        situacao = str(s.get("situacao_portal") or "DIGITADO").strip().upper()
+        letra_conf, int_conf = SITUACAO_PARA_CONFERENCIA.get(situacao, ("A", 67))
+        item.situacao_portal = situacao
+        item.status_conferencia = letra_conf
+        item.StatusConferencia = int_conf
         if s.get("valor") is not None:
             item.ValorProcedimento = float(s["valor"])
+        data_real = _para_data(s.get("data_realizacao"))
+        if data_real is not None:
+            item.dataRealizacao = data_real
+        if s.get("hora_inicio"):
+            item.hora_inicio = str(s["hora_inicio"])[:5]
+        if s.get("hora_fim"):
+            item.hora_fim = str(s["hora_fim"])[:5]
+        if s.get("cod_procedimento_fat"):
+            item.cod_procedimento_fat = str(s["cod_procedimento_fat"]).strip()
+        if isinstance(s.get("profissional"), dict):
+            prof_obj = resolver_ou_criar_profissional_amil(db, s["profissional"], item.user_id or job.user_id)
+            if prof_obj:
+                item.id_corpo_clinico = prof_obj.id
+                item.profissional_nome = prof_obj.nome
+            elif s["profissional"].get("nome"):
+                item.profissional_nome = s["profissional"]["nome"]
+            if s["profissional"].get("grau_participacao") is not None:
+                item.grau_participacao = int(s["profissional"]["grau_participacao"])
+        if isinstance(s.get("portal_meta"), dict):
+            meta_atual = dict(item.portal_meta or {}) if isinstance(item.portal_meta, dict) else {}
+            meta_atual.update(s["portal_meta"])
+            meta_atual.pop("editado_local", None)
+            item.portal_meta = meta_atual
         item.updated_at = now_utc
         atualizados += 1
 
     db.commit()
     synced_counts["updated"] = synced_counts.get("updated", 0) + atualizados
-    print(f"[SYNC] Job {job.id} AMIL OP6: {atualizados} item(ns) marcados como DIGITADO.")
+    print(f"[SYNC] Job {job.id} AMIL OP6: {atualizados} item(ns) atualizados (pós-PUT).")

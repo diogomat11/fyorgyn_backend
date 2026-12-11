@@ -80,3 +80,50 @@ def test_merge_codigo_por_cbo():
     assert merge_codigo_por_cbo(base, "", "1") == base
     assert merge_codigo_por_cbo(base, "223605", None) == base
     assert merge_codigo_por_cbo(None, "223605", "76635") == {"223605": "76635"}
+
+
+def test_verificar_job_sync_lote_ativo_bloqueia_duplicidade():
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from routes.jobs import _verificar_job_sync_lote_ativo
+
+    class FakeQuery:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def filter(self, *args, **kwargs):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class FakeDB:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def query(self, *args):
+            return FakeQuery(self._rows)
+
+    # 1. Job ativo para o mesmo lote -> 409
+    db_bloqueado = FakeDB([
+        SimpleNamespace(id=29272, status="processing", attempts=1, params='{"id_lote_interno": 309}'),
+    ])
+    with pytest.raises(HTTPException) as exc:
+        _verificar_job_sync_lote_ativo(
+            db_bloqueado, user_id=1, id_convenio=9,
+            rotina="op5_importar_faturamento",
+            params_raw='{"id_lote_interno": 309}',
+        )
+    assert exc.value.status_code == 409
+    assert "29272" in exc.value.detail
+
+    # 2. Job de outro lote -> permitido
+    db_outro_lote = FakeDB([
+        SimpleNamespace(id=29272, status="pending", attempts=0, params='{"id_lote_interno": 999}'),
+    ])
+    _verificar_job_sync_lote_ativo(
+        db_outro_lote, user_id=1, id_convenio=9,
+        rotina="op5_importar_faturamento",
+        params_raw='{"id_lote_interno": 309}',
+    )

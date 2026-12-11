@@ -48,7 +48,13 @@ class _ExecResult:
         return self._row
 
 
-def _db(grupos, pendentes, uconv=None, insert_cria=True, ultima_recheck=None):
+class _DeleteResult:
+    def __init__(self, rowcount):
+        self.rowcount = rowcount
+
+
+def _db(grupos, pendentes, uconv=None, insert_cria=True, ultima_recheck=None,
+        delete_rowcount=0):
     db = MagicMock()
 
     def _query(*models):
@@ -72,6 +78,11 @@ def _db(grupos, pendentes, uconv=None, insert_cria=True, ultima_recheck=None):
         sql = str(stmt)
         if "SELECT max(created_at)" in sql:
             return _ExecResult((ultima_recheck,))
+        if "DELETE FROM worker.jobs" in sql:
+            db.delete_params = params
+            db.delete_sql = sql
+            db.delete_executed = True
+            return _DeleteResult(delete_rowcount)
         if "INSERT INTO worker.jobs" in sql:
             db.insert_params = params
             return _ExecResult({"id": 4242} if insert_cria else None)
@@ -219,3 +230,61 @@ class TestStatusRecheck:
         for s in ("Autorizado", "Autorizada", "Parcialmente autorizada",
                   "Liberada", "Negado", "Cancelado (Aguardando documentação)"):
             assert svc._is_status_recheck(s) is False
+
+
+class TestSupersedeReconcile:
+    """QA — Import manual substitui job de re-checagem 'pending'
+    (incidente jobs #29240/#29241, 2026-12-01 13:03)."""
+
+    def test_rotina_equivalente_aceita_aliases(self):
+        assert svc.rotina_equivalente_recheck(6, "op11_import_guias_api") is True
+        assert svc.rotina_equivalente_recheck(6, "11") is True
+        assert svc.rotina_equivalente_recheck(6, "OP11_IMPORT_GUIAS_API") is True
+
+    def test_rotina_equivalente_rejeita_diferentes(self):
+        assert svc.rotina_equivalente_recheck(6, "op2_elegibilidade") is False
+        assert svc.rotina_equivalente_recheck(6, None) is False
+        assert svc.rotina_equivalente_recheck(9, "op11_import_guias_api") is False
+        assert svc.rotina_equivalente_recheck(None, "op11_import_guias_api") is False
+
+    def test_supersede_apaga_pending_e_commita(self):
+        db = _db(grupos=[], pendentes=[], delete_rowcount=1)
+
+        apagados = svc.supersede_pending_reconcile_jobs(db, 14, 6, "op11_import_guias_api")
+
+        assert apagados == 1
+        db.commit.assert_called_once()
+        # DELETE condicionado a pending + origem_reconcile (sem corrida com claim do worker)
+        assert "status = 'pending'" in db.delete_sql
+        assert "origem_reconcile" in db.delete_sql
+        assert db.delete_params["rotina"] == "op11_import_guias_api"
+        assert db.delete_params["user_id"] == 14
+        assert db.delete_params["id_convenio"] == 6
+
+    def test_supersede_rotina_nao_recheck_nao_executa_delete(self):
+        db = _db(grupos=[], pendentes=[])
+
+        apagados = svc.supersede_pending_reconcile_jobs(db, 14, 6, "op3_import_guias")
+
+        assert apagados == 0
+        # MagicMock auto-cria atributos: conferir nas chamadas reais de execute
+        deletes = [c for c in db.execute.call_args_list
+                   if "DELETE FROM worker.jobs" in str(c.args[0] if c.args else c)]
+        assert deletes == []
+
+    def test_supersede_sem_jobs_pending_retorna_zero(self):
+        db = _db(grupos=[], pendentes=[], delete_rowcount=0)
+
+        apagados = svc.supersede_pending_reconcile_jobs(db, 14, 6, "11")
+
+        assert apagados == 0
+        db.commit.assert_not_called()
+
+    def test_supersede_erro_nao_propaga_e_retorna_zero(self):
+        db = MagicMock()
+        db.execute.side_effect = RuntimeError("boom")
+
+        apagados = svc.supersede_pending_reconcile_jobs(db, 14, 6, "op11_import_guias_api")
+
+        assert apagados == 0
+        db.rollback.assert_called_once()

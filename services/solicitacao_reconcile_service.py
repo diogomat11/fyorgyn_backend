@@ -17,7 +17,10 @@ Proteções contra flood de jobs no portal:
   INSERT — seguro com várias instâncias do backend compartilhando o banco);
 - intervalo mínimo entre re-checagens por tenant (SOLICITACAO_RECHECK_INTERVAL_HOURS,
   default 6h) medido pela última re-checagem criada;
-- janela de datas limitada (SOLICITACAO_RECHECK_MAX_WINDOW_DAYS, default 92).
+- janela de datas limitada (SOLICITACAO_RECHECK_MAX_WINDOW_DAYS, default 92);
+- job de re-checagem 'pending' é substituído quando o tenant cria um job
+  manual da mesma rotina (supersede_pending_reconcile_jobs) — evita a corrida
+  reconcile × clique manual (dois jobs no mesmo minuto).
 """
 import json
 import os
@@ -30,6 +33,20 @@ from sqlalchemy import text
 RECHECK_ROTINAS = {
     6: "op11_import_guias_api",  # IPASGO
 }
+
+# Aliases que o hub aceita na criação manual para a mesma rotina canônica.
+RECHECK_ROTINA_ALIASES = {
+    "op11_import_guias_api": {"op11_import_guias_api", "11"},
+}
+
+
+def rotina_equivalente_recheck(id_convenio, rotina) -> bool:
+    """True se a rotina manual equivale à rotina de re-checagem do convênio."""
+    canonica = RECHECK_ROTINAS.get(id_convenio)
+    if not canonica:
+        return False
+    aliases = RECHECK_ROTINA_ALIASES.get(canonica, {canonica})
+    return str(rotina or "").strip().lower() in aliases
 
 
 def _intervalo_horas() -> int:
@@ -117,6 +134,55 @@ def _ultima_recheck_do_tenant(db, user_id, id_convenio, rotina):
     if ts and ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
     return ts
+
+
+def supersede_pending_reconcile_jobs(db, user_id, id_convenio, rotina) -> int:
+    """Apaga jobs de re-checagem ainda 'pending' quando o próprio tenant
+    enfileira um job manual da mesma rotina (incidente jobs #29240/#29241,
+    2026-12-01 13:03): o loop de cleanup criou o job automático 21s antes do
+    import manual pelo mesmo portal — dois jobs quase simultâneos.
+
+    O import manual cobre o efeito do job automático, então este fica
+    redundante. Regras:
+    - só apaga 'pending' (job 'processing' já está no portal e fica como está);
+    - DELETE atômico condicionado a status='pending' — sem corrida com o
+      worker que faz o claim (row lock serializa claim × delete);
+    - o reconcile re-avalia o tenant no próximo ciclo de cleanup e re-enfileira
+      se sobrar solicitação pendente fora da janela do import manual.
+    Nunca lança (o supersede não pode falhar a criação manual).
+    """
+    if not user_id or not id_convenio:
+        return 0
+    if not rotina_equivalente_recheck(id_convenio, rotina):
+        return 0
+    try:
+        result = db.execute(text("""
+            DELETE FROM worker.jobs
+            WHERE id_convenio = :id_convenio
+              AND user_id = :user_id
+              AND rotina = :rotina
+              AND status = 'pending'
+              AND params -> 'origem_reconcile' = 'true'::jsonb
+        """), {
+            "id_convenio": id_convenio,
+            "user_id": user_id,
+            "rotina": RECHECK_ROTINAS[id_convenio],
+        })
+        apagados = result.rowcount or 0
+        if apagados:
+            db.commit()
+            print(
+                f"[RECONCILE] {apagados} job(s) de re-checagem 'pending' substituído(s) "
+                f"por job manual: user={user_id} convenio={id_convenio} rotina={rotina}"
+            )
+        return apagados
+    except Exception as e:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        print(f"[RECONCILE] Erro ao substituir job de re-checagem pendente: {e}")
+        return 0
 
 
 def run_reconcile_pending_solicitacoes(db) -> dict:

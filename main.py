@@ -190,6 +190,9 @@ async def run_cron_loop():
             await asyncio.to_thread(run_due_crons, db)
         except Exception as e:
             print(f"Cron Loop Error: {e}")
+            if db:
+                try: db.rollback()
+                except Exception: pass
         finally:
             if db:
                 try: db.close()
@@ -197,11 +200,17 @@ async def run_cron_loop():
 
         await asyncio.sleep(60)
 
+_bg_tasks = []
+
+
 @app.on_event("startup")
 async def startup_event():
-    asyncio.create_task(run_cleanup_loop())
-    asyncio.create_task(run_guias_sync_loop())
-    asyncio.create_task(run_cron_loop())
+    _bg_tasks.clear()
+    _bg_tasks.extend([
+        asyncio.create_task(run_cleanup_loop()),
+        asyncio.create_task(run_guias_sync_loop()),
+        asyncio.create_task(run_cron_loop()),
+    ])
     # Retomada de extrações RM órfãs de crash/restart (lote Gemini interrompido
     # ficava preso em NAO_PROCESSADO/EM_PROCESSAMENTO para sempre).
     try:
@@ -216,6 +225,13 @@ async def startup_event():
             db.close()
     except Exception as e:
         print(f"Startup resume_stuck_extractions falhou (não bloqueia o boot): {e}")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    for task in list(_bg_tasks):
+        task.cancel()
+    _bg_tasks.clear()
 
 from routes import (
     auth, carteirinhas, jobs, guias, logs, dashboard, debug_optimization,

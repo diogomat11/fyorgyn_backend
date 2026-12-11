@@ -1128,6 +1128,7 @@ def list_profissionais(
             "CBO": p.CBO or "",
             "codigo_ipasgo": p.codigo_ipasgo or "",
             "codigo_amil": p.codigo_amil or "",
+            "codigo_amil_por_cbo": p.codigo_amil_por_cbo,
             "tipo_profissional": p.tipo_profissional or "profissional",
             "situacao": p.situacao or ""
         }

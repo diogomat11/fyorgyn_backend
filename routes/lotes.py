@@ -200,10 +200,17 @@ def list_faturamentos_por_lote(
         return {"data": [], "total": 0}
     
     from sqlalchemy.orm import aliased
+    from models import AreaAtuacao
+    from services.amil_faturamento_service import codigo_amil_para_cbo
     prof = aliased(CorpoClinico)
 
     query = (
-        db.query(FaturamentoLote, prof.codigo_amil.label("profissional_codigo_amil"))
+        db.query(
+            FaturamentoLote,
+            prof.codigo_amil.label("profissional_codigo_amil"),
+            prof.CBO.label("profissional_cbo_padrao"),
+            prof.codigo_amil_por_cbo.label("profissional_codigo_amil_por_cbo"),
+        )
         .outerjoin(prof, FaturamentoLote.id_corpo_clinico == prof.id)
         .filter(FaturamentoLote.id_lote == lote.id_lote)
     )
@@ -217,6 +224,7 @@ def list_faturamentos_por_lote(
     cart_map = {}
     guia_terapia_map = {}
     proc_fat_map = {}
+    proc_cbo_map = {}
     if rows:
         uid_filter = lote.user_id if lote.user_id is not None else current_user.id
         carts = db.query(Carteirinha.codigo_beneficiario, Carteirinha.carteirinha, Carteirinha.paciente).filter(
@@ -235,7 +243,7 @@ def list_faturamentos_por_lote(
                         cart_map.setdefault(k_trim, pac)
 
         if lote.id_convenio == 9:
-            guias_nums = list({str(fat.Guia).strip() for fat, _ in rows if fat.Guia})
+            guias_nums = list({str(fat.Guia).strip() for fat, _, _, _ in rows if fat.Guia})
             if guias_nums:
                 q_bg = db.query(BaseGuia.guia, BaseGuia.codigo_terapia).filter(
                     BaseGuia.id_convenio == 9,
@@ -246,24 +254,36 @@ def list_faturamentos_por_lote(
                 for g, ter in q_bg.all():
                     if g and ter and str(g).strip() not in guia_terapia_map:
                         guia_terapia_map[str(g).strip()] = str(ter).strip()
-            for cod_p, fat_c in db.query(Procedimento.codigo_procedimento, Procedimento.faturamento).filter(
-                Procedimento.id_convenio == 9
-            ).all():
+            for cod_p, fat_c, area_cbo in (
+                db.query(Procedimento.codigo_procedimento, Procedimento.faturamento, AreaAtuacao.cbo)
+                .outerjoin(AreaAtuacao, Procedimento.id_area == AreaAtuacao.id_area)
+                .filter(Procedimento.id_convenio == 9)
+                .all()
+            ):
                 if cod_p:
-                    proc_fat_map[str(cod_p).strip()] = (str(fat_c).strip() if fat_c else "")
+                    ck = str(cod_p).strip()
+                    proc_fat_map[ck] = (str(fat_c).strip() if fat_c else "")
+                    if area_cbo:
+                        cbo_limpo = str(area_cbo).strip()
+                        # Fonoaudiologia na tabela areas_atuacao usa 223910, mas portal AMIL usa 223810
+                        proc_cbo_map[ck] = "223810" if cbo_limpo == "223910" else cbo_limpo
 
     data = []
-    for fat, prof_cod_amil in rows:
+    for fat, prof_cod_amil, prof_cbo_padrao, prof_por_cbo in rows:
         dic = {c.name: getattr(fat, c.name) for c in fat.__table__.columns}
         cod_b = str(dic.get("CodigoBeneficiario") or "").strip()
         nome_ben = cart_map.get(cod_b) or (cart_map.get(cod_b.lstrip("0")) if cod_b else None)
-        meta_benef = (fat.portal_meta or {}).get("beneficiario") if isinstance(fat.portal_meta, dict) else None
+        meta_dict = fat.portal_meta if isinstance(fat.portal_meta, dict) else {}
+        meta_benef = meta_dict.get("beneficiario")
+        item_cbo = str(meta_dict.get("cbo") or prof_cbo_padrao or "").strip() or None
         dic["nome_beneficiario"] = nome_ben or meta_benef or cod_b
-        dic["profissional_codigo_amil"] = prof_cod_amil
+        dic["profissional_cbo"] = item_cbo
+        dic["profissional_codigo_amil"] = codigo_amil_para_cbo(prof_cod_amil, prof_por_cbo, item_cbo)
         if lote.id_convenio == 9:
             cod_aut = guia_terapia_map.get(str(dic.get("Guia") or "").strip())
             dic["codigo_autorizacao"] = cod_aut
             dic["codigo_faturamento_tabela"] = proc_fat_map.get(cod_aut) if cod_aut else None
+            dic["codigo_autorizacao_cbo"] = proc_cbo_map.get(cod_aut) if cod_aut else None
         data.append(dic)
     
     return {"data": data, "total": total}
@@ -300,6 +320,12 @@ def update_lote_protocolo(
 
 ANEXO_MAX_BYTES = 5 * 1024 * 1024  # mesmo limite do fluxo de autorização (op1)
 _ANEXO_SENHA_RE = re.compile(r"(?<!\d)(\d{11})\.pdf$", re.IGNORECASE)
+# Expansão de pastas: o usuário cola a pasta do MÊS (ex. IPASGO-NOVEMBRO), cujo
+# nível só tem subpastas (UNIFICADO, "… - Copia") — descemos até a 1ª camada com
+# PDFs. Pastas do sistema ($RECYCLE.BIN do drive G:) e temporárias (~$) ficam de fora.
+ANEXO_EXPANSAO_PROFUNDIDADE = 3
+ANEXO_EXPANSAO_MAX_ARQUIVOS = 2000
+_PASTA_OCULTA_RE = re.compile(r"^(\$|~\$)", re.IGNORECASE)
 
 
 def _parse_anexo_filename(nome):
@@ -311,31 +337,88 @@ def _parse_anexo_filename(nome):
     return senha, senha[:8]
 
 
+def _listar_pdfs_nivel(pasta):
+    """(pdfs_ordenados, subpastas_ordenadas, ignorados) de um nível de pasta.
+
+    Subpastas válidas não contam como ignoradas (são candidatas à descida);
+    pastas ocultas/sistema e arquivos não-PDF contam.
+    """
+    pdfs, subpastas, ignorados = [], [], 0
+    with os.scandir(pasta) as it:
+        itens = list(it)
+    for e in itens:
+        if e.is_file():
+            if e.name.lower().endswith(".pdf"):
+                pdfs.append(e.path)
+            else:
+                ignorados += 1
+        elif e.is_dir() and not _PASTA_OCULTA_RE.match(e.name):
+            subpastas.append(e.path)
+        else:
+            ignorados += 1
+    return sorted(pdfs), sorted(subpastas), ignorados
+
+
 def _expandir_caminhos_anexos(caminhos):
     """
-    Expande as entradas fornecidas: PASTA -> todos os .pdf do seu nível
-    (ordenados); arquivo -> ele mesmo. Retorna (arquivos, resumo, ignorados).
+    Expande as entradas fornecidas: PASTA -> PDFs do nível; se o nível não tem
+    nenhum PDF (pasta do mês com só subpastas), desce 1 nível por vez até a
+    1ª camada com PDFs (máx. ANEXO_EXPANSAO_PROFUNDIDADE); arquivo -> ele
+    mesmo. Retorna (arquivos, resumo, ignorados).
+
+    Cópias do mesmo PDF em pastas irmãs ("… - Copia" espelha a UNIFICADO)
+    são colapsadas por senha: 1 anexo por guia — sem isso, colar a pasta do
+    mês criaria 2 jobs por guia (cópia + original).
     """
     arquivos, resumo, ignorados = [], [], 0
+    senhas_vistas, truncado = set(), False
     for entrada in caminhos:
         entrada = str(entrada or "").strip().strip('"').strip()
         if not entrada:
             continue
         entrada = os.path.normpath(entrada)
         if os.path.isdir(entrada):
-            # Somente o nível da pasta (subpastas NÃO são varridas)
-            with os.scandir(entrada) as it:
-                itens = list(it)
-            encontrados = sorted(
-                e.path for e in itens
-                if e.is_file() and e.name.lower().endswith(".pdf")
-            )
-            ignorados += len(itens) - len(encontrados)
-            arquivos.extend(encontrados)
-            resumo.append({"entrada": entrada, "arquivos": len(encontrados)})
+            pdfs, subpastas, ign = _listar_pdfs_nivel(entrada)
+            ignorados += ign
+            nivel = 0
+            # Nível sem PDFs: desce (BFS) até achar PDFs ou esbarrar no limite
+            while not pdfs and subpastas and nivel < ANEXO_EXPANSAO_PROFUNDIDADE:
+                nivel += 1
+                prox_pdfs, prox_subpastas = [], []
+                for sp in subpastas:
+                    sp_pdfs, sp_sub, sp_ign = _listar_pdfs_nivel(sp)
+                    prox_pdfs.extend(sp_pdfs)
+                    prox_subpastas.extend(sp_sub)
+                    ignorados += sp_ign
+                pdfs, subpastas = sorted(prox_pdfs), prox_subpastas
+            # Subpastas do nível onde paramos não são varridas -> ignoradas
+            if pdfs and subpastas:
+                ignorados += len(subpastas)
+            duplicados, unicos = 0, []
+            for c in pdfs:
+                m = _ANEXO_SENHA_RE.search(os.path.basename(c))
+                chave = m.group(1) if m else c.lower()
+                if chave in senhas_vistas:
+                    duplicados += 1
+                    continue
+                senhas_vistas.add(chave)
+                if len(arquivos) + len(unicos) >= ANEXO_EXPANSAO_MAX_ARQUIVOS:
+                    truncado = True
+                    break
+                unicos.append(c)
+            arquivos.extend(unicos)
+            resumo.append({
+                "entrada": entrada,
+                "arquivos": len(unicos),
+                "subnivel": nivel or None,
+                "duplicados": duplicados,
+            })
+            if truncado:
+                resumo[-1]["truncado"] = True
+                break
         else:
             arquivos.append(entrada)
-            resumo.append({"entrada": entrada, "arquivos": 1})
+            resumo.append({"entrada": entrada, "arquivos": 1, "subnivel": None, "duplicados": 0})
     # Deduplica preservando a ordem (pasta + arquivo avulso repetido)
     arquivos = list(dict.fromkeys(arquivos))
     return arquivos, resumo, ignorados
@@ -381,6 +464,25 @@ def _analisar_caminho_anexo(db: Session, lote: LoteConvenio, caminho: str) -> di
         resultado["motivo"] = f"Guia {guia} não pertence ao lote."
         return resultado
 
+    # Guia fora do prazo: itens expirados não aceitam ação no portal. Regra de
+    # negócio: se a guia tem ao menos 1 item Aceito ('A'), o anexo é PERMITIDO
+    # (serve aos itens faturáveis) — se o portal recusar, a OP19 classifica
+    # como PermanentError (1 tentativa, sem cascata/retry). Bloqueia apenas
+    # quando há item 'F' e NENHUM 'A' (anexo sem propósito, portal recusa).
+    # (lote 106616 / guia 25473630: 2 itens 'A' + 4 'F')
+    statuses = {
+        s for (s,) in db.query(FaturamentoLote.status_conferencia).filter(
+            FaturamentoLote.id_lote == lote.id_lote,
+            FaturamentoLote.Guia == guia,
+        ).all()
+    }
+    if "F" in statuses and "A" not in statuses:
+        resultado["motivo"] = (
+            f"Guia {guia} com prazo de faturamento expirado no portal e "
+            "nenhum item aceito — o portal não aceita anexos nesta guia."
+        )
+        return resultado
+
     # Consistência senha↔guia na base (aviso, não bloqueia: a guia do lote é a âncora)
     bg = db.query(BaseGuia.guia).filter(BaseGuia.senha == senha, BaseGuia.id_convenio == 6).first()
     if bg and bg[0] and bg[0].lstrip("0") != guia.lstrip("0"):
@@ -404,7 +506,8 @@ def analisar_anexos_lote(
 ):
     """Pré-visualiza o parse/validação dos caminhos de anexo (sem criar jobs).
 
-    Aceita PASTAS (expande para todos os .pdf do nível) e/ou arquivos avulsos.
+    Aceita PASTAS (expande para os .pdf do nível; se o nível não tiver PDFs,
+    desce até ANEXO_EXPANSAO_PROFUNDIDADE subpastas) e/ou arquivos avulsos.
     """
     lote = db.query(LoteConvenio).filter(LoteConvenio.id_lote == id_lote).first()
     if not lote:
@@ -416,7 +519,11 @@ def analisar_anexos_lote(
     if not arquivos:
         raise HTTPException(
             status_code=400,
-            detail="Nenhum PDF encontrado nas entradas informadas (pastas são varridas no nível atual).",
+            detail=(
+                "Nenhum PDF encontrado nas entradas informadas: a pasta existe, "
+                f"mas não tem PDFs (nem em até {ANEXO_EXPANSAO_PROFUNDIDADE} subníveis). "
+                "Cole o caminho da pasta que contém os PDFs."
+            ),
         )
     data = [_analisar_caminho_anexo(db, lote, c) for c in arquivos]
     return {
@@ -448,12 +555,16 @@ def criar_jobs_anexos_lote(
             detail="Lote sem protocolo informado. Grave o protocolo (capa) antes de anexar arquivos.",
         )
 
-    # Pasta -> todos os PDFs do nível (sem subpastas); cada PDF vira 1 job
+    # Pasta -> PDFs (descendo subpastas se o nível não tiver nenhum); cada PDF vira 1 job
     arquivos, _resumo, _ignorados = _expandir_caminhos_anexos(request.caminhos)
     if not arquivos:
         raise HTTPException(
             status_code=400,
-            detail="Nenhum PDF encontrado nas entradas informadas (pastas são varridas no nível atual, sem subpastas).",
+            detail=(
+                "Nenhum PDF encontrado nas entradas informadas: a pasta existe, "
+                f"mas não tem PDFs (nem em até {ANEXO_EXPANSAO_PROFUNDIDADE} subníveis). "
+                "Cole o caminho da pasta que contém os PDFs."
+            ),
         )
 
     validos, rejeitados = [], []
@@ -646,10 +757,15 @@ def reprocessar_anexos_lote(
 
     specified_ids = set(request.job_ids) if request and request.job_ids else None
 
+    # Erros permanentes (guia fora do prazo etc.) nunca têm sucesso — reenviar
+    # só recria o loop de falha. Ficam em error para ciência do usuário.
+    from services.worker_service import e_erro_permanente
+
     candidate_jobs = query.all()
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     reprocessados = 0
+    ignorados_permanentes = 0
 
     for j in candidate_jobs:
         p_raw = j.params
@@ -662,6 +778,13 @@ def reprocessar_anexos_lote(
             continue
         # Não reprocessa o que já teve sucesso a menos que seja explicitamente pedido por job_ids
         if j.status == "success" and not specified_ids:
+            continue
+        # Erros permanentes (guia fora do prazo sem item aceito etc.) ficam de
+        # fora do reprocesso em MASSA — reenviar só recria a falha. Com job_ids
+        # explícitos o usuário decide: reprocessa mesmo assim (a OP19 tenta 1x
+        # e falha como PermanentError, sem cascata e sem loop).
+        if e_erro_permanente(str(j.error_message or "")) and not specified_ids:
+            ignorados_permanentes += 1
             continue
 
         j.status = "pending"
@@ -677,7 +800,11 @@ def reprocessar_anexos_lote(
         cache.clear()
     except Exception:
         pass
-    return {"message": f"{reprocessados} job(s) de anexo reenviados para a fila.", "reprocessados": reprocessados}
+    msg = f"{reprocessados} job(s) de anexo reenviados para a fila."
+    if ignorados_permanentes:
+        msg += (f" {ignorados_permanentes} job(s) ignorado(s): erro permanente "
+                "(guia fora do prazo no portal — reenvio não terá sucesso).")
+    return {"message": msg, "reprocessados": reprocessados, "ignorados_permanentes": ignorados_permanentes}
 
 
 @router.post("/{id_lote}/anexos/abortar")
@@ -752,6 +879,7 @@ class UpdateLoteItemRequest(BaseModel):
     hora_inicio: Optional[str] = None
     hora_fim: Optional[str] = None
     id_corpo_clinico: Optional[int] = None
+    cbo: Optional[str] = None
     cod_procedimento_fat: Optional[str] = None
 
 
@@ -759,6 +887,12 @@ class EnviarAmilLoteRequest(BaseModel):
     item_ids: Optional[List[int]] = None
     enviar_observacao: bool = True
     observacao_texto: Optional[str] = None
+
+
+class AcaoLoteItensRequest(BaseModel):
+    item_ids: List[int]
+    status_conferencia: int
+    auto_envio: bool = False
 
 
 def _validar_hora_hhmm(valor: Optional[str], campo: str) -> Optional[str]:
@@ -825,6 +959,20 @@ def update_lote_item(
                 raise HTTPException(status_code=404, detail="Profissional não encontrado no Corpo Clínico.")
             item.id_corpo_clinico = prof_obj.id
             item.profissional_nome = prof_obj.nome
+            if request.cbo is None and prof_obj.CBO:
+                meta_tmp = dict(item.portal_meta or {}) if isinstance(item.portal_meta, dict) else {}
+                meta_tmp["cbo"] = str(prof_obj.CBO).strip()
+                item.portal_meta = meta_tmp
+        editado_amil = True
+
+    if request.cbo is not None:
+        meta_tmp = dict(item.portal_meta or {}) if isinstance(item.portal_meta, dict) else {}
+        cbo_val = request.cbo.strip()
+        if cbo_val:
+            meta_tmp["cbo"] = cbo_val
+        else:
+            meta_tmp.pop("cbo", None)
+        item.portal_meta = meta_tmp
         editado_amil = True
 
     if editado_amil:
@@ -838,11 +986,17 @@ def update_lote_item(
         item.status_conferencia = {67: "A", 78: "P", 82: "R"}.get(request.status_conferencia)
 
     # Auto envio ao portal (IPASGO): job OP18 no módulo ConferenciaFaturamento.
-    # Item Inapto (sem data de realização) não é enviável ao portal — conferido
-    # pelo status ORIGINAL ("I" ou sem data), pois o espelhamento acima já pode
-    # ter sobrescrito a letra para "A". A exceção ocorre antes do commit, então
-    # nem o status nem o job são gravados.
+    # Item Inapto (sem data de realização) ou Fora do Prazo (guia expirada no
+    # portal — "Nenhuma ação é permitida") não é enviável ao portal — conferido
+    # pelo status ORIGINAL ("I"/"F" ou sem data), pois o espelhamento acima já
+    # pode ter sobrescrito a letra para "A". A exceção ocorre antes do commit,
+    # então nem o status nem o job são gravados.
     if request.auto_envio and lote.id_convenio == 6:
+        if status_letra_original == "F":
+            raise HTTPException(
+                status_code=400,
+                detail="Guia com prazo de faturamento expirado no portal — o portal não permite mais nenhuma ação neste item.",
+            )
         if status_letra_original == "I" or (
             item.dataRealizacao is None and request.data_realizacao is None
         ):
@@ -870,6 +1024,9 @@ def update_lote_item(
                 "idServico": item.detalheId,
                 "idDetalhe": None,
                 "status": status_portal,
+                # Status antes do update otimista local: se o portal recusar a
+                # conferência, o consumer da OP18 reverte para esta letra.
+                "statusAnterior": status_letra_original,
                 "dataRealizacao": item.dataRealizacao.strftime("%d/%m/%Y") if item.dataRealizacao else None,
             }),
             status="pending",
@@ -879,6 +1036,108 @@ def update_lote_item(
 
     db.commit()
     return {"message": "Item atualizado com sucesso."}
+
+
+@router.post("/{id_lote}/itens/acao-lote")
+def acao_em_massa_itens_lote(
+    id_lote: int,
+    request: AcaoLoteItensRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    """Atualiza status_conferencia (67=Conferido/Aceito, 82=Removido/Recusado,
+    78=Pendente) e cria os jobs OP18 correspondentes em uma única transação,
+    evitando centenas de commits sequenciais que sobrecarregam o banco."""
+    if request.status_conferencia not in (67, 78, 82):
+        raise HTTPException(status_code=400, detail="status_conferencia inválido. Use 67, 78 ou 82.")
+
+    lote = db.query(LoteConvenio).filter(LoteConvenio.id_lote == id_lote).first()
+    if not lote:
+        raise HTTPException(status_code=404, detail="Lote não encontrado.")
+    if not current_user.is_admin and lote.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Sem permissão para este lote.")
+
+    ids_unicos = list(dict.fromkeys(int(i) for i in (request.item_ids or []) if i is not None))
+    if not ids_unicos:
+        return {
+            "atualizados": 0,
+            "jobs_criados": 0,
+            "atualizados_ids": [],
+            "ignorados_inaptos": 0,
+            "ignorados_fora_prazo": 0,
+        }
+
+    protocolo = (lote.protocolo or "").strip()
+    if request.auto_envio and lote.id_convenio == 6 and not protocolo:
+        raise HTTPException(
+            status_code=400,
+            detail="Lote sem protocolo informado. Grave o protocolo (capa) do lote antes de enviar ao portal.",
+        )
+
+    q_itens = db.query(FaturamentoLote).filter(
+        FaturamentoLote.id_lote == id_lote,
+        FaturamentoLote.id.in_(ids_unicos),
+    )
+    if not current_user.is_admin:
+        q_itens = q_itens.filter(FaturamentoLote.user_id == current_user.id)
+    itens = q_itens.all()
+
+    import json
+    letra_nova = {67: "A", 78: "P", 82: "R"}[request.status_conferencia]
+    status_portal = {67: "Aceito", 82: "Recusado", 78: "Pendente"}[request.status_conferencia]
+
+    atualizados_ids = []
+    new_jobs = []
+    ignorados_inaptos = 0
+    ignorados_fora_prazo = 0
+
+    for item in itens:
+        status_letra_original = item.status_conferencia
+        if status_letra_original == "F":
+            ignorados_fora_prazo += 1
+            continue
+        if status_letra_original == "I" or (
+            request.auto_envio
+            and lote.id_convenio == 6
+            and request.status_conferencia == 67
+            and item.dataRealizacao is None
+        ):
+            ignorados_inaptos += 1
+            continue
+
+        item.StatusConferencia = request.status_conferencia
+        item.status_conferencia = letra_nova
+        atualizados_ids.append(item.id)
+
+        if request.auto_envio and lote.id_convenio == 6:
+            new_jobs.append(Job(
+                carteirinha_id=None,
+                id_convenio=6,
+                rotina="18",
+                params=json.dumps({
+                    "protocolo": protocolo,
+                    "codigoPrestador": lote.cod_prestador,
+                    "idServico": item.detalheId,
+                    "idDetalhe": None,
+                    "status": status_portal,
+                    "statusAnterior": status_letra_original,
+                    "dataRealizacao": item.dataRealizacao.strftime("%d/%m/%Y") if item.dataRealizacao else None,
+                }),
+                status="pending",
+                user_id=current_user.id,
+            ))
+
+    if new_jobs:
+        db.add_all(new_jobs)
+    db.commit()
+
+    return {
+        "atualizados": len(atualizados_ids),
+        "jobs_criados": len(new_jobs),
+        "atualizados_ids": atualizados_ids,
+        "ignorados_inaptos": ignorados_inaptos,
+        "ignorados_fora_prazo": ignorados_fora_prazo,
+    }
 
 
 @router.post("/{id_lote}/importar-codigos-faturamento-amil")
@@ -982,6 +1241,8 @@ def preparar_envio_amil_lote(
             faltantes.append("hora_inicio")
         if not it.hora_fim:
             faltantes.append("hora_fim")
+        if it.hora_inicio and it.hora_fim and it.hora_fim <= it.hora_inicio:
+            faltantes.append("hora_fim_invalida (hora_fim <= hora_inicio)")
         prof = prof_map.get(it.id_corpo_clinico) if it.id_corpo_clinico else None
         if not prof:
             faltantes.append("profissional")

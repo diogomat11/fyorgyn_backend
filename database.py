@@ -1,9 +1,10 @@
 import os
 import re
 import socket
+import threading
 import time
 from urllib.parse import urlsplit
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from dotenv import load_dotenv
@@ -50,6 +51,14 @@ _IPS_CACHE = {"ips": None, "expires": 0.0}
 _IP_TTL = 300.0
 _DNS_PUBLICOS = ("8.8.8.8", "1.1.1.1", "8.8.4.4")
 _IP_TURNO = {"i": 0}
+_CACHE_LOCK = threading.Lock()
+
+# Circuit breaker para quedas de rede/DNS: evita que dezenas de threads fiquem
+# presas em loops de DNS+connect_timeout e esgotem o threadpool do FastAPI.
+# Cooldown curto (5s) permite retomada automática logo após a internet voltar.
+_CB_LOCK = threading.Lock()
+_CB_COOLDOWN_S = 5.0
+_CB_STATE = {"open_until": 0.0, "last_dispose": 0.0, "last_error": ""}
 
 
 def _resolver_todos(hostname):
@@ -74,7 +83,7 @@ def _dns_direto(hostname):
         import dns.resolver
         r = dns.resolver.Resolver(configure=False)
         r.nameservers = list(_DNS_PUBLICOS)
-        r.lifetime = 4
+        r.lifetime = 3
         for tipo in ("A", "AAAA"):
             try:
                 resp = r.resolve(hostname, tipo)
@@ -89,24 +98,27 @@ def _dns_direto(hostname):
 
 def _hosts_do_banco() -> list:
     """IPs candidatos do host do banco, com cache, rotação e fallback em camadas.
-    A rotação distribui o ponto de partida: threads distintas começam por IPs
-    distintos, e um IP morto custa no máximo um connect_timeout por thread."""
+    Thread-safe: evita corrida entre threads ao ler/atualizar _IPS_CACHE."""
     now = time.time()
-    if _IPS_CACHE["ips"] and now < _IPS_CACHE["expires"]:
-        ips = _IPS_CACHE["ips"]
-    else:
-        ips = _resolver_todos(_HOST_DB) or _dns_direto(_HOST_DB)
+    with _CACHE_LOCK:
+        cached_ips = _IPS_CACHE["ips"]
+        if cached_ips and now < _IPS_CACHE["expires"]:
+            i = _IP_TURNO["i"] = (_IP_TURNO["i"] + 1) % len(cached_ips)
+            return cached_ips[i:] + cached_ips[:i]
+
+    ips = _resolver_todos(_HOST_DB) or _dns_direto(_HOST_DB)
+    with _CACHE_LOCK:
         if ips:
             _IPS_CACHE["ips"] = ips
-            _IPS_CACHE["expires"] = now + _IP_TTL
+            _IPS_CACHE["expires"] = time.time() + _IP_TTL
         elif _IPS_CACHE["ips"]:
             # Nada resolveu agora: usa os últimos IPs conhecidos mesmo expirados —
             # conectar num IP velho tem chance de funcionar; falhar tem certeza.
             ips = _IPS_CACHE["ips"]
         else:
             raise OSError(f"DNS indisponível: impossível resolver {_HOST_DB}")
-    i = _IP_TURNO["i"] = (_IP_TURNO["i"] + 1) % len(ips)
-    return ips[i:] + ips[:i]
+        i = _IP_TURNO["i"] = (_IP_TURNO["i"] + 1) % len(ips)
+        return ips[i:] + ips[:i]
 
 
 _parsed_url = urlsplit(SQLALCHEMY_DATABASE_URL)
@@ -122,9 +134,9 @@ _PS2_KW = {
     "sslmode": "require",
     "prepare_threshold": None,
     "keepalives": 1,
-    "keepalives_idle": 30,
-    "keepalives_interval": 10,
-    "keepalives_count": 5,
+    "keepalives_idle": 10,
+    "keepalives_interval": 5,
+    "keepalives_count": 3,
     "connect_timeout": 5,
     # Lock-wait no índice único de base_guias derrubava threads presas por
     # tempo indeterminado e esgotava o threadpool (503 de 2026-09-02): com
@@ -134,22 +146,57 @@ _PS2_KW = {
 }
 
 
+def _dispose_pool_seguro():
+    """Descarta conexões ociosas antigas (meio-abertas) sem derrubar as que
+    estão em uso em outras threads, evitando tempestade de dispose."""
+    now = time.monotonic()
+    with _CB_LOCK:
+        if now - _CB_STATE["last_dispose"] < 2.0:
+            return
+        _CB_STATE["last_dispose"] = now
+    try:
+        if "engine" in globals() and engine is not None:
+            engine.dispose(close=False)
+    except Exception:
+        pass
+
+
+def _abrir_circuito(motivo: str = ""):
+    now = time.monotonic()
+    with _CB_LOCK:
+        _CB_STATE["open_until"] = now + _CB_COOLDOWN_S
+        if motivo:
+            _CB_STATE["last_error"] = motivo
+    _dispose_pool_seguro()
+
+
+def _fechar_circuito():
+    with _CB_LOCK:
+        _CB_STATE["open_until"] = 0.0
+        _CB_STATE["last_error"] = ""
+
+
 def _criar_conexao():
-    """Creator do pool: conecta por IP tentando TODOS os candidatos em cada
-    tentativa (resolver em camadas + rotação). sslmode=require mantém TLS
-    obrigatório; conectar por IP é seguro porque 'require' não faz verificação
-    de hostname (comportamento igual ao DSN antigo)."""
+    """Creator do pool: conecta por IP tentando os candidatos em até 2 rodadas
+    com circuit breaker curto (5s) para não travar threads após queda de rede."""
+    with _CB_LOCK:
+        open_until = _CB_STATE["open_until"]
+        last_error = _CB_STATE["last_error"]
+    if time.monotonic() < open_until:
+        detalhe = f"; último erro: {last_error}" if last_error else ""
+        raise OSError(f"Circuito aberto para o banco {_HOST_DB}:{_DB_PORT_NUM} (aguardando recuperação{detalhe})")
+
     ultimo = None
-    for tentativa in range(3):
+    dns_err = None
+    for tentativa in range(2):
         try:
             ips = _hosts_do_banco()
-        except OSError:
-            if ultimo:
-                raise
-            continue
+        except OSError as exc:
+            dns_err = exc
+            break
         for host_ip in ips:
             try:
-                return psycopg2.connect(
+                conn = psycopg2.connect(
                     host=host_ip,
                     port=_DB_PORT_NUM,
                     dbname=_DB_NAME_URL,
@@ -157,13 +204,20 @@ def _criar_conexao():
                     password=_DB_PASS_URL,
                     **_PS2_KW,
                 )
+                _fechar_circuito()
+                return conn
             except psycopg2.OperationalError as exc:
                 ultimo = exc
-                # IP pode ter ficado obsoleto: invalida cache para re-resolver
-                _IPS_CACHE["ips"] = None
-                _IPS_CACHE["expires"] = 0.0
-        time.sleep(0.3 * (tentativa + 1))
-    raise ultimo
+        # Todos os IPs desta tentativa falharam: invalida cache para re-resolver
+        with _CACHE_LOCK:
+            _IPS_CACHE["ips"] = None
+            _IPS_CACHE["expires"] = 0.0
+        if tentativa == 0:
+            time.sleep(0.3)
+
+    err_final = ultimo or dns_err or OSError(f"Falha ao conectar ao banco {_HOST_DB}:{_DB_PORT_NUM}")
+    _abrir_circuito(str(err_final).strip().splitlines()[0][:200])
+    raise err_final
 
 
 engine = create_engine(
@@ -182,6 +236,15 @@ engine = create_engine(
     pool_recycle=300,
     pool_pre_ping=True,
 )
+
+
+@event.listens_for(engine, "handle_error")
+def _on_db_error(exception_context):
+    """Em queda de conexão já aberta, descarta as demais conexões ociosas
+    (sockets meio-abertos) do pool sem abrir o circuit breaker para permitir
+    retry imediato em quedas pontuais de SSL."""
+    if getattr(exception_context, "is_disconnect", False):
+        _dispose_pool_seguro()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

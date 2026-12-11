@@ -1,7 +1,9 @@
 import os
 import jwt
 from fastapi import Depends, HTTPException, status, Header
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import OperationalError
 from database import get_db
 from models import User
 from datetime import datetime, timedelta
@@ -9,7 +11,37 @@ from datetime import datetime, timedelta
 JWT_SECRET = os.getenv("JWT_SECRET", "fyorgyn_jwt_secret_2025_secure_key")
 JWT_ALGORITHM = "HS256"
 
-async def get_current_user(authorization: str = Header(None), db: Session = Depends(get_db)):
+
+def _query_user_resiliente(db: Session, filtro):
+    """Executa lookup de User com 1 retry após queda transiente de SSL do pooler.
+    Em indisponibilidade de rede/pool (OSError ou falha persistente), falha rápido
+    com HTTP 503 sem vazar sessão ou bloquear o event loop."""
+    for tentativa in range(2):
+        try:
+            return db.query(User).filter(filtro).first()
+        except OperationalError:
+            try:
+                db.rollback()
+                db.invalidate()
+            except Exception:
+                pass
+            if tentativa == 1:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Banco de dados temporariamente indisponível. Tente novamente em instantes."
+                )
+        except OSError:
+            try:
+                db.rollback()
+                db.invalidate()
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Banco de dados temporariamente indisponível. Tente novamente em instantes."
+            )
+
+def get_current_user(authorization: str = Header(None), db: Session = Depends(get_db)):
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -28,7 +60,7 @@ async def get_current_user(authorization: str = Header(None), db: Session = Depe
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = int(payload.get("sub"))
-        user = db.query(User).filter(User.id == user_id).first()
+        user = _query_user_resiliente(db, User.id == user_id)
         if user:
             if user.status != "Ativo":
                 raise HTTPException(
@@ -45,7 +77,7 @@ async def get_current_user(authorization: str = Header(None), db: Session = Depe
         pass
         
     # Fallback: API Key
-    user = db.query(User).filter(User.api_key == token).first()
+    user = _query_user_resiliente(db, User.api_key == token)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -74,8 +106,8 @@ def get_allowed_convenio_ids(user: User):
         return [user.id_convenio]
     return [] # Se vazio, assumimos Admin para rotas que verificam 'if allowed_ids'
 
-async def get_protocolo_user(authorization: str = Header(None), db: Session = Depends(get_db)):
-    user = await get_current_user(authorization, db)
+def get_protocolo_user(authorization: str = Header(None), db: Session = Depends(get_db)):
+    user = get_current_user(authorization, db)
     if not user.permitir_protocolo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -195,11 +227,13 @@ def require_integrador_agendamento():
         user: User = Depends(get_current_user),
         db: Session = Depends(get_db)
     ):
-        if not user.is_admin and not get_integradores_agendamento_usuario(db, user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Nenhum integrador de agendamento habilitado para este usuário."
-            )
+        if not user.is_admin:
+            habilitados = await run_in_threadpool(get_integradores_agendamento_usuario, db, user)
+            if not habilitados:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Nenhum integrador de agendamento habilitado para este usuário."
+                )
         return user
     return _dependency
 

@@ -266,6 +266,42 @@ def aplicar_justificativa(
     return {"message": "Justificativa aplicada.", "itens_atualizados": len(itens)}
 
 
+class DesbloquearItensRequest(BaseModel):
+    id_lote: int
+    item_ids: Optional[List[int]] = None
+    todos: bool = False
+
+
+@router.post("/itens/desbloquear")
+def desbloquear_itens(
+    req: DesbloquearItensRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Desbloqueia itens enviados para permitir edição de justificativa e reenvio."""
+    _lote_do_usuario(db, current_user, req.id_lote)
+
+    query = db.query(RecursoGlosaItem).filter(
+        RecursoGlosaItem.id_lote == req.id_lote,
+        RecursoGlosaItem.status == STATUS_ENVIADO,
+    )
+    if not req.todos:
+        if not req.item_ids:
+            raise HTTPException(status_code=400, detail="Informe item_ids ou todos=True.")
+        query = query.filter(RecursoGlosaItem.id.in_(req.item_ids))
+
+    itens = query.all()
+    if not itens:
+        raise HTTPException(status_code=400, detail="Nenhum item enviado elegível para desbloqueio.")
+
+    for item in itens:
+        tem_just = bool(item.justificativa_id or (item.justificativa_texto or "").strip())
+        item.status = STATUS_JUSTIFICATIVA if tem_just else STATUS_PENDENTE
+    db.commit()
+
+    return {"message": "Itens desbloqueados.", "itens_desbloqueados": len(itens)}
+
+
 # ════════════════════════ Justificativas (catálogo) ════════════════════════
 
 class JustificativaCreate(BaseModel):

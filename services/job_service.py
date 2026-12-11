@@ -96,9 +96,9 @@ def _stamp_id_integrador(jobs_payload: List[dict], db: Session) -> None:
             p["id_integrador"] = cache[conv_id]
 
 
-def _send_jobs_to_worker(jobs_payload: List[dict], db: Optional[Session] = None) -> int:
+def _send_jobs_to_worker_with_ids(jobs_payload: List[dict], db: Optional[Session] = None) -> List[int]:
     if not jobs_payload:
-        return 0
+        return []
 
     # Envelope: todo job sai do hub já identificado com o seu integrador
     if db is not None:
@@ -127,13 +127,20 @@ def _send_jobs_to_worker(jobs_payload: List[dict], db: Optional[Session] = None)
         batch_timeout = min(20 + len(jobs_payload), 300)
         response = requests.post(url, json={"jobs": jobs_payload}, headers=headers, timeout=batch_timeout)
         if response.status_code == 201:
-            return len(response.json())
+            created = response.json()
+            if isinstance(created, list):
+                return [item["id"] for item in created if isinstance(item, dict) and item.get("id") is not None]
+            return []
         else:
             raise HTTPException(status_code=502, detail=f"Erro ao enviar jobs ao backend_worker: {response.text}")
     except Exception as e:
         if isinstance(e, HTTPException):
             raise e
         raise HTTPException(status_code=502, detail=f"Falha de conexão com backend_worker: {str(e)}")
+
+
+def _send_jobs_to_worker(jobs_payload: List[dict], db: Optional[Session] = None) -> int:
+    return len(_send_jobs_to_worker_with_ids(jobs_payload, db=db))
 
 def create_jobs_bulk(db: Session, carteirinha_ids: List[int], id_convenio: Optional[int] = None, rotina: Optional[str] = None, params: Optional[str] = None, user_id: Optional[int] = None) -> int:
     """

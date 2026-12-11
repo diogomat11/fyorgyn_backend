@@ -7,13 +7,15 @@ Contrato (espelha integrador_strategy/base.py):
 - `criar_job_solicitacao`: envia ao worker (backend_worker) e cria a
   Solicitacao pendente vinculada ao job (padrão IPASGO do POST /jobs/).
 """
+import json
 import os
+from typing import List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from models import Integrador, Job, Solicitacao, UserConvenio, WorkerIntegrador
-from services.job_service import MY_WEBHOOK_URL, _send_jobs_to_worker
+from services.job_service import MY_WEBHOOK_URL, _send_jobs_to_worker_with_ids
 
 ROTINA_CANONICA = "solicitar_autorizacao"
 
@@ -101,27 +103,50 @@ class SolicitacaoStrategy:
     def criar_job_solicitacao(self, user_id: int, params: dict, carteirinha_id=None) -> dict:
         """Envia 1 job ao worker e cria a Solicitacao pendente vinculada."""
         payload = self.montar_job(user_id, params, carteirinha_id)
-        _send_jobs_to_worker([payload], db=self.db)
-        self._criar_solicitacoes_pendentes(user_id, payload, count=1)
+        created_ids = _send_jobs_to_worker_with_ids([payload], db=self.db)
+        self._criar_solicitacoes_pendentes(user_id, payload, count=1, job_ids=created_ids)
         return payload
 
-    def _criar_solicitacoes_pendentes(self, user_id: int, payload: dict, count: int) -> None:
+    def _criar_solicitacoes_pendentes(
+        self,
+        user_id: int,
+        payload: dict,
+        count: int,
+        job_ids: Optional[List[int]] = None,
+    ) -> None:
         """Cria Solicitacao 'Pendente' por job recém-criado (padrão IPASGO do
         POST /jobs/: guia provisória 'Solicitação #<job_id>', atualizada pelo
-        consumer quando o resultado do worker chega)."""
-        recent_jobs = self.db.query(Job).filter(
-            Job.user_id == user_id,
-            Job.id_convenio == payload["id_convenio"],
-            Job.rotina == payload["rotina"],
-            Job.status == "pending",
-        ).order_by(Job.id.desc()).limit(count).all()
+        consumer quando o resultado do worker chega).
 
-        p = payload.get("params") or {}
+        Usa job_row.params de cada job individualmente (nunca o primeiro payload
+        do lote para todos os jobs)."""
+        if job_ids:
+            recent_jobs = self.db.query(Job).filter(
+                Job.id.in_(job_ids),
+                Job.user_id == user_id,
+            ).all()
+        else:
+            recent_jobs = self.db.query(Job).filter(
+                Job.user_id == user_id,
+                Job.id_convenio == payload["id_convenio"],
+                Job.rotina == payload["rotina"],
+                Job.status == "pending",
+            ).order_by(Job.id.desc()).limit(count).all()
+
+        fallback_p = payload.get("params") or {}
         for job_row in recent_jobs:
             if self.db.query(Solicitacao).filter(Solicitacao.job_id == job_row.id).first():
                 continue
+            p = job_row.params
+            if isinstance(p, str):
+                try:
+                    p = json.loads(p)
+                except Exception:
+                    p = {}
+            if not isinstance(p, dict) or not p:
+                p = fallback_p
             try:
-                qtde = int(float(p.get("quantidade") or p.get("qtde") or 1))
+                qtde = int(float(p.get("quantidade") or p.get("qtde") or p.get("qtde_solicitada") or 1))
             except (TypeError, ValueError):
                 qtde = 1
             self.db.add(Solicitacao(
@@ -129,7 +154,7 @@ class SolicitacaoStrategy:
                 carteirinha_id=job_row.carteirinha_id,
                 id_convenio=job_row.id_convenio,
                 guia=f"Solicitação #{job_row.id}",
-                codigo_terapia=str(p.get("codigo") or p.get("codigo_procedimento") or ""),
+                codigo_terapia=str(p.get("codigo") or p.get("codigo_procedimento") or p.get("codigoProcedimento_aut") or ""),
                 nome_terapia=p.get("nome_terapia") or p.get("especialidade") or "Aguardando autorização...",
                 qtde_solicitada=qtde,
                 sessoes_autorizadas=0,

@@ -515,6 +515,29 @@ def list_carteirinhas(
     cache.set(user.id, "carteirinhas", cache_params, res_payload, ttl=300)
     return res_payload
 
+def _disparar_validacao_codigo_ipasgo(db: Session, cart: Carteirinha, user: User) -> None:
+    """Dispara job OP20 (verificação de Código Beneficiário) ao salvar carteirinha IPASGO."""
+    if not cart or cart.id_convenio != 6 or getattr(cart, "is_temporary", False):
+        return
+    if not (cart.carteirinha or "").strip():
+        return
+    try:
+        from dependencies import get_effective_user_id
+        from services.carteirinha_codigo_service import criar_jobs_validacao_codigo_beneficiario
+
+        target_uid = cart.user_id or get_effective_user_id(user)
+        criar_jobs_validacao_codigo_beneficiario(
+            db=db,
+            user_id=target_uid,
+            carteirinha_ids=[cart.id],
+            modo="validar_e_atualizar",
+        )
+    except ValueError as ve:
+        print(f"[OP20 AUTO] Carteirinha {cart.id}: verificação não criada ({ve})")
+    except Exception as e:
+        print(f"[OP20 AUTO] Erro ao criar job de verificação da carteirinha {cart.id}: {e}")
+
+
 @router.post("", response_model=None)
 @router.post("/", include_in_schema=False)
 def create_carteirinha(item: dict = Body(...), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -560,6 +583,7 @@ def create_carteirinha(item: dict = Body(...), db: Session = Depends(get_db), us
                     cache.invalidate_tenant(user.id)
                 except Exception as e:
                     print(f"Error invalidating cache: {e}")
+                _disparar_validacao_codigo_ipasgo(db, existing, user)
                 db.refresh(existing)
                 return existing
         raise HTTPException(status_code=400, detail=f"Carteirinha {item['carteirinha']} already exists")
@@ -596,6 +620,7 @@ def create_carteirinha(item: dict = Body(...), db: Session = Depends(get_db), us
         cache.invalidate_tenant(user.id)
     except Exception as e:
         print(f"Error invalidating cache: {e}")
+    _disparar_validacao_codigo_ipasgo(db, new_cart, user)
     db.refresh(new_cart)
 
     return new_cart
@@ -648,6 +673,8 @@ def update_carteirinha(carteirinha_id: int, item: dict = Body(...), db: Session 
         cache.invalidate_tenant(user.id)
     except Exception as e:
         print(f"Error invalidating cache: {e}")
+    if any(k in item for k in ("carteirinha", "codigo_beneficiario", "id_convenio", "paciente")):
+        _disparar_validacao_codigo_ipasgo(db, cart, user)
     db.refresh(cart)
     return cart
 

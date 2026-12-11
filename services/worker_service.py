@@ -48,6 +48,10 @@ def e_erro_infra(msg: str) -> bool:
 _PERMANENT_MARKERS = (
     "não encontrado", "nao encontrado", "não é um pdf", "está vazio",
     "limite 5mb", "não informado", "não registrada/ativa no catálogo",
+    # Guia fora do prazo (portal recusa qualquer ação — anexo nunca sobe):
+    # sem isto a auto-recuperação re-enfileirava o job em loop infinito
+    # (lote 106616/guia 25473630: cascata abortava a fila a cada ciclo).
+    "prazo de faturamento expirado", "prazo expirado", "permanenterror",
 )
 
 def e_erro_permanente(msg: str) -> bool:
