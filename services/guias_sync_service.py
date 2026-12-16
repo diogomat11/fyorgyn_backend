@@ -1712,7 +1712,9 @@ def _consume_aba_clmf(db: Session, job, synced_counts: dict) -> None:
     rotina = str(job.rotina).lower()
     results_list = _extract_results_list(job.result_data)
 
-    if "op1" in rotina or "importar_agendamentos" in rotina or rotina == "1":
+    if "op_catalogo" in rotina or "importar_catalogo" in rotina:
+        _sync_aba_clmf_catalogo(db, job, synced_counts)
+    elif "op1" in rotina or "importar_agendamentos" in rotina or rotina == "1":
         _sync_aba_clmf_op1(db, job, results_list, synced_counts)
     elif "op2" in rotina or "consultar_carteirinha" in rotina or rotina == "2":
         _sync_aba_clmf_op2(db, job, results_list, synced_counts)
@@ -2546,6 +2548,31 @@ def _normalize_and_resolve_convenio_id(db: Session, conv_text_or_id: str | int |
     return (None, None)
 
 
+def _sync_aba_clmf_catalogo(db: Session, job, synced_counts: dict):
+    """OP importar_catalogo (de-para, estágio 1+2 do D5): registra o catálogo do portal
+    na fila de mapeamento e tenta auto-match determinístico. Nunca cria entidades."""
+    from services import mapeamento_service
+
+    rd = job.result_data if isinstance(job.result_data, dict) else {}
+    # worker pode devolver no topo ou aninhado em "data" (padrão do server.py)
+    itens = rd.get("catalogo") or (rd.get("data") or {}).get("catalogo") or []
+    if not itens:
+        db.add(Log(
+            job_id=job.id, user_id=job.user_id, level="WARN",
+            message="[ABA_clmf OP catálogo] resultado sem 'catalogo' — nada importado."
+        ))
+        return
+    contagem = mapeamento_service.importar_itens_catalogo(db, job.user_id, 101, itens)
+    db.add(Log(
+        job_id=job.id, user_id=job.user_id, level="INFO",
+        message=(f"[ABA_clmf OP catálogo] {contagem['total']} itens: "
+                 f"{contagem['auto']} auto / {contagem['exato']} exato / "
+                 f"{contagem['pendentes']} pendentes / {contagem['conflitos']} conflitos / "
+                 f"{contagem['existentes']} já ativos / {contagem['ignorados']} ignorados.")
+    ))
+    synced_counts["catalogo"] = contagem
+
+
 def _sync_aba_clmf_op1(db: Session, job, agendamentos_data: list, synced_counts: dict):
     """
     Processa resultados da OP1 (Importar Agendamentos) do ABA_clmf.
@@ -2556,53 +2583,31 @@ def _sync_aba_clmf_op1(db: Session, job, agendamentos_data: list, synced_counts:
     if not agendamentos_data:
         return
 
-    # Pre-fetch convênios and carteirinhas in bulk for extreme performance (no N+1 queries)
-    all_convs = db.query(Convenio).all()
-    convs_by_id = {c.id_convenio: c for c in all_convs}
-    
-    import unicodedata
-    def _strip_accents(text):
-        if not text: return ""
-        return "".join(c for c in unicodedata.normalize('NFD', str(text)) if unicodedata.category(c) != 'Mn').lower().strip()
-    
-    convs_by_clean_name = {_strip_accents(c.nome): c for c in all_convs}
+    # Pre-fetch convênios para lookup de nome pós-binding (sem N+1)
+    convs_by_id = {c.id_convenio: c for c in db.query(Convenio).all()}
 
-    def resolve_conv_fast(conv_text_or_id, pagamento_id):
-        KNOWN_IDS = {3: "UNIMED GOIANIA", 6: "IPASGO", 8: "SULAMERICA", 9: "AMIL", 21: "UNIMED INTERCAMBIO", 31: "IPASGO - GERAL"}
-        # 1. Busca por pagamento_id SOMENTE se for um dos IDs conhecidos
-        if pagamento_id is not None:
-            try:
-                pid = int(pagamento_id)
-                if pid in KNOWN_IDS:
-                    c = convs_by_id.get(pid)
-                    return (pid, c.nome if c else KNOWN_IDS[pid])
-            except (ValueError, TypeError): pass
+    # De-para (D5/§5.5): convenios/unidades resolvidos SOMENTE pelo mapeamento_service.
+    # KNOWN_IDS viram bindings 'exato' na migration 0131 (paridade de resultado).
+    # Desconhecido -> pendente na fila + placeholder; NUNCA auto-create silencioso.
+    from services import mapeamento_service
+    from services.normalizacao import normalizar_texto
+    unidades_ok = mapeamento_service.unidades_permitidas(db, job.user_id, 101) or {"1", "3", "5"}
 
-        # 2. Busca por id numérico SOMENTE se for um dos IDs conhecidos
-        if conv_text_or_id is not None:
-            try:
-                cid = int(conv_text_or_id)
-                if cid in KNOWN_IDS:
-                    c = convs_by_id.get(cid)
-                    return (cid, c.nome if c else KNOWN_IDS[cid])
-            except (ValueError, TypeError): pass
+    _conv_memo: dict = {}
 
-            raw_str = str(conv_text_or_id).strip()
-            clean_str = _strip_accents(raw_str)
-            if clean_str:
-                # 3. Match EXATO e ÚNICO pelo nome do convênio (ex: Social/Gratuidade)
-                if clean_str in convs_by_clean_name:
-                    c = convs_by_clean_name[clean_str]
-                    return (c.id_convenio, c.nome)
-                # 4. Se o nome não existir no banco, cadastra o novo convênio com o nome real
-                new_c = Convenio(nome=raw_str)
-                db.add(new_c)
-                db.flush()
-                convs_by_id[new_c.id_convenio] = new_c
-                convs_by_clean_name[clean_str] = new_c
-                return (new_c.id_convenio, new_c.nome)
-
-        return (None, None)
+    def resolver_conv(pagamento_id, nome_portal):
+        """Binding do de-para por (tenant, integrador 101) — KNOWN_IDS seedeads = 'exato';
+        desconhecido -> pendente + placeholder (None). Memo p/ performance do loop."""
+        chave = (str(pagamento_id or ""), normalizar_texto(nome_portal))
+        if chave in _conv_memo:
+            return _conv_memo[chave]
+        binding = mapeamento_service.resolver(
+            db, job.user_id, 101, "convenio",
+            id_externo=str(pagamento_id) if pagamento_id else f"nome:{chave[1]}",
+            nome_externo=nome_portal,
+        )
+        _conv_memo[chave] = binding
+        return binding
 
     # Bulk pre-fetch all user carteirinhas
     all_carts = db.query(Carteirinha).filter(Carteirinha.user_id == job.user_id).all()
@@ -2641,12 +2646,23 @@ def _sync_aba_clmf_op1(db: Session, job, agendamentos_data: list, synced_counts:
         if not id_ag or not id_paciente:
             continue
 
-        if id_unidade not in (1, 3, 5):
+        if str(id_unidade) not in unidades_ok:
             synced_counts["skipped"] += 1
             continue
 
+        # registra/consolida o binding de unidade (id_externo -> unidades.id do tenant)
+        mapeamento_service.resolver(db, job.user_id, 101, "unidade",
+                                    id_externo=str(id_unidade), registrar_pendente=True)
+
         pagamento_id = _parse_int(item.get("schedule_pagamento_id"), default=0)
-        id_convenio, nome_conv = resolve_conv_fast(item.get("convenio_nome"), pagamento_id)
+        binding_conv = resolver_conv(pagamento_id, item.get("convenio_nome"))
+        if binding_conv is not None:
+            id_convenio = int(binding_conv.id_canonico)
+            conv_obj = convs_by_id.get(id_convenio)
+            nome_conv = conv_obj.nome if conv_obj else binding_conv.nome_externo
+        else:
+            # placeholder tolerante (§5.4): agendamento é salvo; reconciliar() resolve depois
+            id_convenio, nome_conv = None, item.get("convenio_nome")
 
         cart = carts_by_pac_conv.get((id_paciente, id_convenio))
         id_carteirinha = cart.id if cart else None

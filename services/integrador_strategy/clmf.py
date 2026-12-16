@@ -98,6 +98,17 @@ class AbaClmfStrategy(IntegradorAgendamentoStrategy):
         }
         return self._criar_job("remover_falta", user_id, params_dict)
 
+    # ── OP importar_catalogo (de-para, estágio 1 do pipeline D5) ──
+    def importar_catalogo(self, user_id: int, dias_passados: int = 90,
+                          dias_futuros: int = 90, **kw) -> Job:
+        self._credenciais_ou_400(user_id, exigir_login=False)
+        params_dict = {
+            "dias_passados": dias_passados,
+            "dias_futuros": dias_futuros,
+            "webhook_url": self._webhook_url()
+        }
+        return self._criar_job("importar_catalogo", user_id, params_dict)
+
     # ── Consumo de resultados (handlers legados do guias_sync_service) ──
     def consumir_resultado(self, job: Job, synced_counts: dict = None) -> None:
         from services.guias_sync_service import _consume_aba_clmf

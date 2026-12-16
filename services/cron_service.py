@@ -132,8 +132,10 @@ def run_cron_jobs(db: Session, cron: CronConfig) -> dict:
     do integrador. Grupos sem credenciais em user_convenios são pulados (log).
     """
     from services.job_service import create_jobs_bulk
+    from services.mapeamento_service import get_user_integrador_config
 
-    resumo = {"jobs_criados": 0, "carteirinhas": 0, "grupos_pulados_sem_credencial": 0}
+    resumo = {"jobs_criados": 0, "carteirinhas": 0, "grupos_pulados_sem_credencial": 0,
+              "grupos_pulados_config_tenant": 0}
     grupos = _ativos_by_grupo(db, cron.id_integrador)
     if not grupos:
         _cron_logger(f"Integrador {cron.id_integrador}: nenhuma carteirinha ativa encontrada.")
@@ -151,6 +153,13 @@ def run_cron_jobs(db: Session, cron: CronConfig) -> dict:
         if not tem_credencial:
             resumo["grupos_pulados_sem_credencial"] += 1
             _cron_logger(f"Integrador {cron.id_integrador}: user={user_id} convenio={conv_id} sem credenciais - pulado.")
+            continue
+        # D6: config por tenant×integrador — o tenant só REDUZ capacidades
+        cfg_tenant = get_user_integrador_config(db, user_id, cron.id_integrador)
+        if cfg_tenant.get("cron_habilitado") is False or cfg_tenant.get("auto_criar_jobs") is False:
+            resumo["grupos_pulados_config_tenant"] += 1
+            _cron_logger(f"Integrador {cron.id_integrador}: user={user_id} convenio={conv_id} "
+                         f"com cron/criação de jobs desabilitados no config do tenant - pulado.")
             continue
         try:
             # Marcador de origem: distingue jobs do lote diário (stale após 24h,

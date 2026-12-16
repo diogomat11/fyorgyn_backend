@@ -238,7 +238,7 @@ from routes import (
     workers, pei, convenios, prio_rules, metrics, agendamentos, server_configs,
     lotes, conciliacao, protocolo, relatorios_rm, motivos_faltas, workflows,
     unidades, crm, integradores, comprovante, workflow_trigger, crons,
-    docs_rm, docs_clinicos, recurso_glosa, tiss, execucoes
+    docs_rm, docs_clinicos, recurso_glosa, tiss, execucoes, mapeamentos
 )
 
 # ── Rate Limiter Middleware ──
@@ -308,6 +308,7 @@ app.include_router(unidades.router, prefix="/api")
 app.include_router(crm.router, prefix="/api")
 app.include_router(integradores.router, prefix="/api")
 app.include_router(crons.router, prefix="/api")
+app.include_router(mapeamentos.router, prefix="/api")
 app.include_router(comprovante.router, prefix="/api")
 app.include_router(workflow_trigger.router, prefix="/api")
 app.include_router(tiss.router, prefix="/api")

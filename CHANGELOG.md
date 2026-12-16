@@ -6,6 +6,15 @@ Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de c
 
 ## [2026-12-15] — Centralização de docs no repo backend + snapshot `feat/padronizacao-tiss` dos 4 repos + Plano estratégico de mapeamento v1.1
 
+### Implementado — Fase 1 do plano de mapeamento (DEV-01..09, apenas LOCAL — produção intocada)
+- **Migrations aplicadas no LOCAL** (D11: `ENV_FILE=.env_local`, guard localhost; `migrations_log` 139):
+  - **`0131_integracao_mapeamentos.sql`** — tabela genérica de de-para (tenant×integrador×entidade, `id_externo` TEXT → `id_canonico`, fila pendente/conflito, snapshot `payload_externo`), índices parciais + `pg_trgm`; **seeds de paridade**: KNOWN_IDS {3,6,8,9,21,31} → bindings `exato/ativo` para o tenant CLMF (via unidades {1,3,5}) + unidades CLMF; OP `op_catalogo_importar`/`importar_catalogo` catalogada (worker + espelho public).
+  - **`0133_user_integradores_config.sql`** — `user_integradores.config JSONB` (D6: `auto_criar_jobs`, `cron_habilitado`, `unidades_permitidas`...).
+- **Backend**: `services/normalizacao.py` (normalização única); `services/mapeamento_service.py` (resolver com auto-match determinístico §5.3, vincular/criar-e-vincular/ignorar, fila, sugestões trigram, `reconciliar`, `importar_itens_catalogo`, config por tenant); `routes/mapeamentos.py` (10 endpoints admin) + registro no `main.py`; `models.py` (`IntegracaoMapeamento`, `UserIntegrador.config`); strategy layer (`importar_catalogo` canônico + CLMF); **`_sync_aba_clmf_op1` agora resolve convenio/unidade EXCLUSIVAMENTE pelo de-para** (KNOWN_IDS via seeds = paridade; desconhecido → pendente + placeholder, **auto-create silencioso removido**); filtro de unidades `{1,3,5}` → `config.unidades_permitidas`; consumo do catálogo (`_sync_aba_clmf_catalogo`); cron respeita config por tenant.
+- **Frontend**: página `GestaoMapeamentos.jsx` (fila de revisão com sugestões, ações em lote, reconciliar), rota `/gestao-mapeamentos` (`AdminRoute`) e menu Administração.
+- **Local_worker**: `101-aba_clmf/op/op_catalogo_importar.py` — catálogo derivado do payload de atendimentos (±90d) + `/pagamentos/home` (o portal não expõe AJAX de listagem — **QA validar contra o portal real**).
+- **Validação local**: smoke test do serviço verde (paridade KNOWN_IDS, pendente sem criar, trigram, binding manual soberano, catalog import, reconciliar); `pytest` coleta 339 testes, suites rápidos 13 passed / 11 skipped (Redis). **QA-01..08 do plano pendentes de execução formal; produção NÃO alterada** (gate D11 aguarda autorização expressa do PO).
+
 ### Documentação
 - **Docs agora são versionados no repo `backend`**: `CHANGELOG.md`, `DEPLOY.md`, `fluxos.md` e `docs/` (planos, runbooks, `padronizacao_TISS/`) movidos do root do workspace para o repo — antes não estavam em nenhum versionamento. Nota de convenção de caminhos adicionada ao topo dos 3 docs raiz.
 - **Higiene de segredos nos docs**: literais de secrets citados na auditoria de `docs/plano_de_implantacao_arquitetura.md` (senha postgres, GEMINI/FERNET/JWT/BPO/API_TOKEN) e senha default do banco local (`docs/padronizacao_TISS/ambiente_local.md`) substituídos por `<REDACTED>`/placeholders.

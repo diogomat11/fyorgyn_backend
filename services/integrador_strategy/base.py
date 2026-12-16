@@ -101,6 +101,14 @@ class IntegradorAgendamentoStrategy(ABC):
             detail=f"Operação não suportada pelo integrador {self.nome}."
         )
 
+    def importar_catalogo(self, user_id: int, dias_passados: int = 90,
+                          dias_futuros: int = 90, **kw) -> Job:
+        """Estágio 1 do de-para (D5): importa o catálogo do portal para a fila de mapeamento."""
+        raise HTTPException(
+            status_code=403,
+            detail=f"Operação não suportada pelo integrador {self.nome}."
+        )
+
     # ── Consumo de resultados (chamado pelo guias_sync_service) ──
     @abstractmethod
     def consumir_resultado(self, job: Job) -> None:

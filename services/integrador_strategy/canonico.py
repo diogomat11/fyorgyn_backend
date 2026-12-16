@@ -17,6 +17,7 @@ OP_CONFIRMAR_AGENDAMENTO = "confirmar_agendamento"
 OP_REGISTRAR_FALTA = "registrar_falta"
 OP_REMOVER_FALTA = "remover_falta"
 OP_ATUALIZAR_RC = "atualizar_rc"
+OP_IMPORTAR_CATALOGO = "importar_catalogo"  # de-para: estágio 1 do pipeline (D5)
 
 # ── OPs canônicas do domínio PACIENTES/FATURAMENTO (Evoluir) ──
 OP_IMPORTAR_PACIENTES = "importar_pacientes"

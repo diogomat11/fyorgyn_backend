@@ -1120,6 +1120,30 @@ class IntegradorOperacao(Base):
     integrador_rel = relationship(Integrador, back_populates="operacoes_rel")
 
 
+class IntegracaoMapeamento(Base):
+    """De-para genérico tenant×integrador×entidade: id_externo (portal) -> id_canonico (HUB).
+
+    Plano: docs/plano_estrategia_mapeamento_integracoes.md (D2/D5). A integridade do
+    id_canonico (polimórfico) é validada na aplicação (mapeamento_service)."""
+    __tablename__ = "integracao_mapeamentos"
+    __table_args__ = {'schema': 'public', 'extend_existing': True}
+
+    id = Column(BigInteger, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    id_integrador = Column(Integer, ForeignKey("public.integradores.id_integrador", ondelete="CASCADE"), nullable=False)
+    entidade = Column(Text, nullable=False)
+    id_externo = Column(Text, nullable=False)
+    nome_externo = Column(Text, nullable=True)
+    payload_externo = Column(JSONB, nullable=True)
+    id_canonico = Column(BigInteger, nullable=True, index=True)
+    metodo = Column(Text, nullable=True)  # 'auto' | 'exato' | 'manual' (NULL enquanto pendente)
+    status = Column(Text, nullable=False, default="pendente")  # pendente|ativo|inativo|conflito
+    observacao = Column(Text, nullable=True)
+    vinculado_em = Column(DateTime(timezone=True), nullable=True)
+    criado_em = Column(DateTime(timezone=True), server_default=func.now())
+    atualizado_em = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class UserIntegrador(Base):
     """Integradores habilitados pelo Admin para um Client (User Gestor).
     id_integrador = referência LÓGICA ao id_integrador do schema worker (espaço W,
@@ -1134,6 +1158,9 @@ class UserIntegrador(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     id_integrador = Column(Integer, ForeignKey("public.integradores.id_integrador", ondelete="CASCADE"), nullable=False)
     ativo = Column(Boolean, default=True)
+    # Config de comportamento por tenant (D6): auto_criar_jobs, cron_habilitado,
+    # unidades_permitidas, acoes_desabilitadas... O tenant só REDUZ capacidades.
+    config = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     user_rel = relationship("User")
