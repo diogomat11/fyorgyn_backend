@@ -25,6 +25,7 @@ from models import (
     RecursoGlosaItem,
     UserConvenio,
     JustificativaGlosa,
+    Tabela38Glosa,
 )
 
 router = APIRouter(
@@ -165,10 +166,14 @@ def list_itens(
     _lote_do_usuario(db, current_user, id_lote)
 
     query = (
-        db.query(RecursoGlosaItem, FaturamentoLote.dataRealizacao)
+        db.query(RecursoGlosaItem, FaturamentoLote.dataRealizacao, JustificativaGlosa.codigo_tabela38)
         .outerjoin(
             FaturamentoLote,
             RecursoGlosaItem.id_faturamento_lote == FaturamentoLote.id,
+        )
+        .outerjoin(
+            JustificativaGlosa,
+            RecursoGlosaItem.justificativa_id == JustificativaGlosa.id,
         )
         .filter(RecursoGlosaItem.id_lote == id_lote)
     )
@@ -197,7 +202,7 @@ def list_itens(
     )
 
     data = []
-    for item, data_realizacao in rows:
+    for item, data_realizacao, codigo_tabela38 in rows:
         data.append({
             "id": item.id,
             "id_lote": item.id_lote,
@@ -214,6 +219,7 @@ def list_itens(
             "justificativa_portal": item.justificativa_portal,
             "justificativa_id": item.justificativa_id,
             "justificativa_texto": item.justificativa_texto,
+            "codigo_tabela38": codigo_tabela38,
             "status": item.status,
             "data_envio": item.data_envio,
             "data_realizacao": data_realizacao,
@@ -306,10 +312,24 @@ def desbloquear_itens(
 
 class JustificativaCreate(BaseModel):
     descricao: str
+    codigo_tabela38: Optional[str] = None
 
 class JustificativaUpdate(BaseModel):
     descricao: Optional[str] = None
     status: Optional[str] = None
+    codigo_tabela38: Optional[str] = None
+
+
+def _validar_codigo_tabela38(db: Session, codigo: Optional[str]) -> Optional[str]:
+    if codigo is None:
+        return None
+    cod = codigo.strip()
+    if not cod:
+        return None
+    existe = db.query(Tabela38Glosa.codigo).filter(Tabela38Glosa.codigo == cod).first()
+    if not existe:
+        raise HTTPException(status_code=422, detail=f"Código Tabela 38 inválido: {cod}")
+    return cod
 
 
 @router.get("/justificativas")
@@ -341,6 +361,7 @@ def create_justificativa(
 
     justificativa = JustificativaGlosa(
         descricao=descricao,
+        codigo_tabela38=_validar_codigo_tabela38(db, req.codigo_tabela38),
         user_id=get_effective_user_id(current_user),
     )
     db.add(justificativa)
@@ -371,6 +392,8 @@ def update_justificativa(
         justificativa.descricao = descricao
     if req.status is not None:
         justificativa.status = req.status
+    if req.codigo_tabela38 is not None:
+        justificativa.codigo_tabela38 = _validar_codigo_tabela38(db, req.codigo_tabela38)
     db.commit()
     db.refresh(justificativa)
     return justificativa

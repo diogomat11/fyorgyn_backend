@@ -9,7 +9,9 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from dotenv import load_dotenv
 
-load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
+# ENV_FILE permite alternar o arquivo de configuração (ex.: .env_local apontando
+# para o banco Docker local) sem alterar o comportamento padrão de produção.
+load_dotenv(os.path.join(os.path.dirname(__file__), os.getenv('ENV_FILE', '.env')))
 
 # Handle Supabase Pooler usually requiring transaction mode or specific port
 # The .env has keys like SUPABASE_DB_HOST, etc.
@@ -130,8 +132,12 @@ _DB_NAME_URL = (_parsed_url.path or "/postgres").lstrip("/") or "postgres"
 
 import psycopg2
 
+# Banco local (Docker, sem SSL) falharia com sslmode=require; 'prefer' tenta SSL
+# e cai para conexão plana quando o servidor não suporta. Produção segue 'require'.
+_SSLMODE = "prefer" if (_HOST_DB or "") in ("localhost", "127.0.0.1", "::1") else "require"
+
 _PS2_KW = {
-    "sslmode": "require",
+    "sslmode": _SSLMODE,
     "prepare_threshold": None,
     "keepalives": 1,
     "keepalives_idle": 10,

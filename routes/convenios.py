@@ -111,6 +111,13 @@ class CredentialCreateRequest(BaseModel):
     login_fat: Optional[str] = None
     senha_fat: Optional[str] = None
     url_portal_fat: Optional[str] = None
+    # Campos TISS do prestador executante (migration 0087 / D2 plano TISS)
+    cnes: Optional[str] = None
+    nome_profissional_exec: Optional[str] = None
+    conselho_exec: Optional[str] = None
+    numero_conselho_exec: Optional[str] = None
+    uf_exec: Optional[str] = None
+    cbo_exec: Optional[str] = None
 
 class CredentialUpdateRequest(BaseModel):
     login: Optional[str] = None
@@ -119,6 +126,13 @@ class CredentialUpdateRequest(BaseModel):
     login_fat: Optional[str] = None
     senha_fat: Optional[str] = None
     url_portal_fat: Optional[str] = None
+    # Campos TISS do prestador executante (migration 0087 / D2 plano TISS)
+    cnes: Optional[str] = None
+    nome_profissional_exec: Optional[str] = None
+    conselho_exec: Optional[str] = None
+    numero_conselho_exec: Optional[str] = None
+    uf_exec: Optional[str] = None
+    cbo_exec: Optional[str] = None
 
 @router.get("/credentials")
 def list_credentials(db: Session = Depends(get_db), current_user = Depends(get_current_user)):
@@ -146,7 +160,13 @@ def list_credentials(db: Session = Depends(get_db), current_user = Depends(get_c
             "cod_prestador": uc.cod_prestador,
             "login_fat": uc.login_fat,
             "has_senha_fat": bool(uc.senha_fat_criptografada),
-            "url_portal_fat": uc.url_portal_fat
+            "url_portal_fat": uc.url_portal_fat,
+            "cnes": uc.cnes,
+            "nome_profissional_exec": uc.nome_profissional_exec,
+            "conselho_exec": uc.conselho_exec,
+            "numero_conselho_exec": uc.numero_conselho_exec,
+            "uf_exec": uc.uf_exec,
+            "cbo_exec": uc.cbo_exec,
         })
     return res
 
@@ -173,7 +193,13 @@ def create_credential(request: CredentialCreateRequest, db: Session = Depends(ge
         cod_prestador=request.cod_prestador,
         login_fat=request.login_fat,
         senha_fat_criptografada=senha_fat_enc,
-        url_portal_fat=request.url_portal_fat
+        url_portal_fat=request.url_portal_fat,
+        cnes=(request.cnes or "").strip() or None,
+        nome_profissional_exec=(request.nome_profissional_exec or "").strip() or None,
+        conselho_exec=(request.conselho_exec or "").strip() or None,
+        numero_conselho_exec=(request.numero_conselho_exec or "").strip() or None,
+        uf_exec=(request.uf_exec or "").strip().upper() or None,
+        cbo_exec=(request.cbo_exec or "").strip() or None,
     )
     db.add(new_uc)
     db.commit()
@@ -208,6 +234,18 @@ def update_credential(id: int, request: CredentialUpdateRequest, db: Session = D
         uc.senha_fat_criptografada = encrypt_password(request.senha_fat)
     if request.url_portal_fat is not None:
         uc.url_portal_fat = request.url_portal_fat
+    if request.cnes is not None:
+        uc.cnes = request.cnes.strip() or None
+    if request.nome_profissional_exec is not None:
+        uc.nome_profissional_exec = request.nome_profissional_exec.strip() or None
+    if request.conselho_exec is not None:
+        uc.conselho_exec = request.conselho_exec.strip() or None
+    if request.numero_conselho_exec is not None:
+        uc.numero_conselho_exec = request.numero_conselho_exec.strip() or None
+    if request.uf_exec is not None:
+        uc.uf_exec = request.uf_exec.strip().upper() or None
+    if request.cbo_exec is not None:
+        uc.cbo_exec = request.cbo_exec.strip() or None
         
     db.commit()
     return {"message": "Credenciais atualizadas com sucesso."}
@@ -314,6 +352,7 @@ def list_convenios_integrador_mapping(db: Session = Depends(get_db), current_use
         result.append({
             "id_convenio": c.id_convenio,
             "nome": c.nome,
+            "registro_ans": c.registro_ans,
             "id_integrador": c.id_integrador,
             "nome_integrador": linked_ing.nome if linked_ing else None,
             "integrador_timeout_captura": getattr(linked_ing, 'timeout_captura', False) if linked_ing else False,

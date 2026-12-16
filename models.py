@@ -1,3 +1,5 @@
+from datetime import date
+
 from sqlalchemy import Column, Integer, String, Date, DateTime, Time, ForeignKey, Text, Float, Boolean, JSON, UniqueConstraint, Index, text, BigInteger
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship, foreign
@@ -80,6 +82,9 @@ class Carteirinha(Base):
     cid = Column(Text, nullable=True)  # CID do diagnóstico principal do paciente (usado na autorização IPASGO)
     codigo_benef_validado_em = Column(DateTime(timezone=True), nullable=True)
     codigo_benef_status = Column(Text, nullable=True)
+    # Padronização TISS (0127): campos do beneficiário exigidos pelo padrão
+    cns = Column(Text, nullable=True)                # Cartão Nacional de Saúde
+    validade_carteirinha = Column(Date, nullable=True)
 
     jobs = relationship("Job", primaryjoin="Carteirinha.id == Job.carteirinha_id", back_populates="carteirinha_rel", cascade="all, delete-orphan")
     guias = relationship("BaseGuia", back_populates="carteirinha_rel", cascade="all, delete-orphan")
@@ -174,6 +179,9 @@ class BaseGuia(Base):
     valida_prestador = Column(JSON, nullable=True)
     # AMIL (convênio 9, migration 0120): pedidoConfirmado do detalhe da guia
     status_token = Column(Boolean, nullable=True)
+    # Padronização TISS (0128): âncoras do pipeline (headers opcionais)
+    autorizacao_id = Column(Integer, ForeignKey("autorizacoes.id", ondelete="SET NULL"), nullable=True)
+    guia_documento_id = Column(Integer, ForeignKey("guias.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -225,7 +233,12 @@ class Solicitacao(Base):
     # Relacionamentos
     job_id = Column(Integer, ForeignKey("worker.jobs.id", ondelete="SET NULL"), nullable=True)
     base_guia_id = Column(Integer, ForeignKey("base_guias.id", ondelete="SET NULL"), nullable=True)
-    
+
+    # Padronização TISS (0125/0128): origem da solicitação e âncoras do pipeline
+    origem = Column(Text, default="PLATAFORMA")  # PLATAFORMA/EXTERNA_PORTAL/IMPORTACAO
+    pedido_id = Column(Integer, ForeignKey("solicitacao_pedidos.id", ondelete="SET NULL"), nullable=True)
+    autorizacao_id = Column(Integer, ForeignKey("autorizacoes.id", ondelete="SET NULL"), nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -661,6 +674,8 @@ class FaturamentoLote(Base):
     StatusConferencia = Column(Integer)
     status_conferencia = Column(Text)  # Novo portal ConferenciaFaturamento: A/P/R/I (I=Inapto, sem data); espelha StatusConferencia
     tem_anexo = Column(Boolean, default=False)  # Guia possui anexo ativo no portal ConferenciaFaturamento (ListarAnexosGuia)
+    # Padronização TISS (0128): âncora do documento TISS (item de apresentação ↔ header)
+    guia_documento_id = Column(Integer, ForeignKey("guias.id", ondelete="SET NULL"), nullable=True)
     ValorProcedimento = Column(Float)
     cod_procedimento_fat = Column(Text, nullable=True)
     agendamento_id = Column(Integer, ForeignKey("agendamentos.id_agendamento", ondelete="SET NULL"), nullable=True, index=True)
@@ -730,6 +745,122 @@ class JustificativaGlosa(Base):
     descricao = Column(Text, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     status = Column(Text, default="Ativo")
+    # Migration 0126 (TISS): código do motivo de glosa na Tabela 38 da ANS
+    codigo_tabela38 = Column(Text, ForeignKey("tabela38_glosas.codigo", ondelete="SET NULL"), nullable=True)
+
+
+# ═══ Padronização TISS (migrations 0125–0128) ═══════════════════════════════
+
+class ConfigTissConvenio(Base):
+    """Versão TISS/TUSS + política de guia por convênio, com vigência (0125).
+    Vigência vigente = maior vigencia_inicio <= hoje com vigencia_fim nulo/>= hoje."""
+    __tablename__ = "config_tiss_convenio"
+    __table_args__ = (
+        UniqueConstraint('id_convenio', 'vigencia_inicio', name='uq_config_tiss_convenio_vigencia'),
+        {'extend_existing': True}
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    id_convenio = Column(Integer, ForeignKey("convenios.id_convenio", ondelete="CASCADE"), nullable=False, index=True)
+    versao_tiss = Column(Text, nullable=False)
+    versao_tuss = Column(Text, nullable=True)
+    politica_guia = Column(Text, nullable=True)  # INDIVIDUAL/PACIENTE_DIA/SENHA_DIA/PROFISSIONAL_DIA
+    opcoes = Column(JSONB, nullable=True)        # campos opcionais por perfil de versão
+    vigencia_inicio = Column(Date, nullable=False, default=date.today, server_default=text("CURRENT_DATE"))
+    vigencia_fim = Column(Date, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    convenio_rel = relationship(lambda: Convenio)
+
+
+class Tabela38Glosa(Base):
+    """Domínio versionado de motivos de glosa — Tabela 38 da ANS (0126)."""
+    __tablename__ = "tabela38_glosas"
+    __table_args__ = {'extend_existing': True}
+
+    codigo = Column(Text, primary_key=True)
+    descricao = Column(Text, nullable=False)
+    causa = Column(Text, nullable=True)
+    acao_preventiva = Column(Text, nullable=True)
+    ativo = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class CboOcupacao(Base):
+    """Domínio CBO (0126) — carga por script dedicado (seed_cbo_ocupacoes.py)."""
+    __tablename__ = "cbo_ocupacoes"
+    __table_args__ = {'extend_existing': True}
+
+    codigo = Column(Text, primary_key=True)
+    descricao = Column(Text, nullable=False)
+    ativo = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SolicitacaoPedido(Base):
+    """Header do pedido de solicitação — 1 por guia operadora×convênio (0128).
+    As linhas por procedimento continuam em `solicitacoes` (item-first)."""
+    __tablename__ = "solicitacao_pedidos"
+    __table_args__ = {'extend_existing': True}
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    id_convenio = Column(Integer, ForeignKey("convenios.id_convenio", ondelete="SET NULL"), nullable=True, index=True)
+    guia_operadora = Column(Text, nullable=True)
+    guia_prestador = Column(Text, nullable=True)
+    senha = Column(Text, nullable=True, index=True)
+    data_pedido = Column(Date, nullable=True)
+    data_resposta = Column(Date, nullable=True)
+    status = Column(Text, nullable=True)  # resumo do cabeçalho
+    origem = Column(Text, nullable=False, default="PLATAFORMA", server_default=text("'PLATAFORMA'"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    autorizacao_rel = relationship("AutorizacaoHeader", uselist=False, back_populates="pedido_rel")
+
+
+class AutorizacaoHeader(Base):
+    """Header da autorização — inclusive NEGADA (0128). Itens em `base_guias`
+    (autorizados) e `solicitacoes` (resultado por item)."""
+    __tablename__ = "autorizacoes"
+    __table_args__ = {'extend_existing': True}
+
+    id = Column(Integer, primary_key=True, index=True)
+    pedido_id = Column(Integer, ForeignKey("solicitacao_pedidos.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    id_convenio = Column(Integer, ForeignKey("convenios.id_convenio", ondelete="SET NULL"), nullable=True, index=True)
+    senha = Column(Text, nullable=True, index=True)
+    guia_operadora = Column(Text, nullable=True)
+    guia_prestador = Column(Text, nullable=True)
+    data_autorizacao = Column(Date, nullable=True)
+    data_negacao = Column(Date, nullable=True)
+    validade = Column(Date, nullable=True)
+    status = Column(Text, nullable=False)  # AUTORIZADA/PARCIAL/NEGADA/CANCELADA
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    pedido_rel = relationship("SolicitacaoPedido", back_populates="autorizacao_rel")
+
+
+class GuiaDocumento(Base):
+    """Documento TISS (GUIAS) como entidade — senha/nº prestador/nº operadora (0128).
+    Itens de apresentação em `base_guias` e `faturamento_lotes`."""
+    __tablename__ = "guias"
+    __table_args__ = {'extend_existing': True}
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    id_convenio = Column(Integer, ForeignKey("convenios.id_convenio", ondelete="SET NULL"), nullable=True, index=True)
+    senha = Column(Text, nullable=True, index=True)
+    guia_operadora = Column(Text, nullable=True)
+    guia_prestador = Column(Text, nullable=True)
+    guia_principal = Column(Text, nullable=True)  # nº da guia principal quando referenciada
+    data_emissao = Column(Date, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 class RecursoGlosaItem(Base):
     __tablename__ = "recurso_glosa_itens"

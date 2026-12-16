@@ -1,4 +1,4 @@
-﻿-- Migration 0101: Cria tabela relatorios_medicos e adiciona is_active em relatorios_clinicos
+-- Migration 0101: Cria tabela relatorios_medicos e adiciona is_active em relatorios_clinicos
 -- Relacionamentos:
 --   relatorios_medicos.user_id       -> users.id
 --   relatorios_medicos.id_paciente   -> logico via carteirinhas.id_paciente

@@ -197,9 +197,20 @@ class TestSyncPersisteHistoricoEGuiaPrestador:
             carteirinha_id=None, job_id=991,
         )
 
-        criadas = [c for c in db.add.call_args_list
+        # E6.1 (cadeia TISS): a guia autorizada externa ganha SIM uma linha de
+        # solicitacao — mas com origem=EXTERNA_PORTAL e SEM historico (o intent
+        # original do teste). O payload bruto nunca persiste historico em guia
+        # autorizada: historico_observacoes pertence às solicitações pendentes.
+        criadas = [c.args[0] for c in db.add.call_args_list
                    if type(c.args[0]).__name__ == "Solicitacao"]
-        assert criadas == []  # autorizada vai para base_guias, não solicitacoes
+        assert criadas, "cadeia TISS deveria criar a solicitacao EXTERNA_PORTAL"
+        for sol in criadas:
+            assert sol.origem == "EXTERNA_PORTAL"
+            assert not getattr(sol, "historico_observacoes", None)
+
+        base_criadas = [c.args[0] for c in db.add.call_args_list
+                        if type(c.args[0]).__name__ == "BaseGuia"]
+        assert base_criadas, "autorizada deve ir para base_guias"
 
 
 # ── Aba Solicitações: Data Solicit. vem da coluna (OP11), não da importação ──

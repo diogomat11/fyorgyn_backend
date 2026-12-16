@@ -170,6 +170,10 @@ class TestSyncESerializacaoAnexos:
             anexo_RC=None,
             job_id=None,
             base_guia_id=None,
+            # colunas TISS 0125/0128 (E6.1) expostas pela serialização
+            origem="PLATAFORMA",
+            pedido_id=None,
+            autorizacao_id=None,
             created_at=datetime(2026, 12, 8, 12, 0),
             updated_at=datetime(2026, 12, 8, 12, 0),
         )

@@ -13,6 +13,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import text, func
 from sqlalchemy.exc import IntegrityError
 from models import BaseGuia, Log
+# Cronologia TISS (CHECK 0127): o portal IPASGO grava o dia da CAPTURA como
+# data_solicitacao (F0/D3 — 28/42 itens do job 31718 com sol > aut levaram o
+# consumo à quarentena por chk_base_guias_cronologia). Sanitizar no limite do
+# record protege TODOS os writers: INSERT/UPDATE de base_guias e de solicitacoes.
+from services.solicitacao_externa_service import datas_saneadas_val
 
 
 def _split_capturadas_por_outro_prestador(db: Session, job, results_list: list) -> tuple:
@@ -733,7 +738,12 @@ def bulk_upsert_guias_from_json(
             "nome_terapia": item.get("nome_terapia"),
             "senha": str(item.get("senha", "")).strip() if item.get("senha") else None,
             "status_guia": status_val,
-            "data_solicitacao": _parse_date(item.get("data_solicitacao")),
+            # Cronologia CHECK 0127: sol := min(sol, aut) — payload do portal vem
+            # com sol = dia da captura > aut (regressão job 31718, quarentenado)
+            "data_solicitacao": datas_saneadas_val(
+                _parse_date(item.get("data_solicitacao")),
+                _parse_date(item.get("data_autorizacao")),
+            ),
             "data_autorizacao": _parse_date(item.get("data_autorizacao")),
             "validade": _parse_date(
                 item.get("validade_senha", item.get("data_validade", item.get("validade")))
@@ -877,6 +887,18 @@ def bulk_upsert_guias_from_json(
                     Solicitacao.codigo_terapia == record["codigo_terapia"],
                     Solicitacao.carteirinha_id == record["carteirinha_id"]
                 ).first()
+
+            # ── Cadeia TISS (plano E6.1): para guia AUTORIZADA capturada do portal
+            # sem cadeia da plataforma, garante solicitacao_pedidos/autorizacoes/
+            # guias + solicitacao origem=EXTERNA_PORTAL (idempotente; falha aqui
+            # NÃO derruba o job — savepoint por guia dentro do serviço).
+            try:
+                from services.solicitacao_externa_service import garantir_cadeia_tiss
+                bg_atual = existing_map.get(key)
+                if bg_atual is not None and bg_atual.autorizacao_id is None:
+                    garantir_cadeia_tiss(db, bg_atual, origem="EXTERNA_PORTAL")
+            except Exception as cadeia_err:  # metadado não impede a gravação
+                print(f"[TISS_EXTERNA] erro na cadeia da guia {norm_guia}: {cadeia_err}")
 
             if not sol:
                 sol = db.query(Solicitacao).filter(

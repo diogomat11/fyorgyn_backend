@@ -27,6 +27,7 @@ wheels/
 .env
 .env.local
 .env.*.local
+.env_local
 
 # Database
 *.db

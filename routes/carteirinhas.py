@@ -538,6 +538,35 @@ def _disparar_validacao_codigo_ipasgo(db: Session, cart: Carteirinha, user: User
         print(f"[OP20 AUTO] Erro ao criar job de verificação da carteirinha {cart.id}: {e}")
 
 
+def _parse_optional_date(val):
+    if not val:
+        return None
+    from datetime import date as dt_date, datetime as dt_datetime
+    if isinstance(val, dt_date):
+        return val
+    s = str(val).strip()
+    if not s or s.lower() in ('none', 'null', 'nan'):
+        return None
+    try:
+        return dt_datetime.strptime(s[:10], '%Y-%m-%d').date()
+    except ValueError:
+        try:
+            return dt_datetime.strptime(s[:10], '%d/%m/%Y').date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Data inválida: {val} (use AAAA-MM-DD)")
+
+
+def _clean_cns(val):
+    if val is None:
+        return None
+    digits = ''.join(ch for ch in str(val) if ch.isdigit())
+    if not digits:
+        return None
+    if len(digits) != 15:
+        raise HTTPException(status_code=400, detail="CNS deve conter 15 dígitos numéricos.")
+    return digits
+
+
 @router.post("", response_model=None)
 @router.post("/", include_in_schema=False)
 def create_carteirinha(item: dict = Body(...), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -568,6 +597,8 @@ def create_carteirinha(item: dict = Body(...), db: Session = Depends(get_db), us
                 if 'id_paciente' in item: existing.id_paciente = item['id_paciente']
                 if 'codigo_beneficiario' in item: existing.codigo_beneficiario = item['codigo_beneficiario']
                 if 'status' in item: existing.status = item['status']
+                if 'cns' in item: existing.cns = _clean_cns(item.get('cns'))
+                if 'validade_carteirinha' in item: existing.validade_carteirinha = _parse_optional_date(item.get('validade_carteirinha'))
                 if item.get('id_convenio'): existing.id_convenio = item['id_convenio']
                 db.commit()
                 if existing.codigo_beneficiario:
@@ -598,6 +629,8 @@ def create_carteirinha(item: dict = Body(...), db: Session = Depends(get_db), us
         id_paciente=item.get('id_paciente'),
         codigo_beneficiario=item.get('codigo_beneficiario'),
         cid=item.get('cid'),
+        cns=_clean_cns(item.get('cns')),
+        validade_carteirinha=_parse_optional_date(item.get('validade_carteirinha')),
         status=item.get('status', 'ativo'),
         id_convenio=target_convenio,
         user_id=user.id
@@ -648,6 +681,10 @@ def update_carteirinha(carteirinha_id: int, item: dict = Body(...), db: Session 
         cart.codigo_beneficiario = item['codigo_beneficiario']
     if 'cid' in item:
         cart.cid = item['cid'] or None
+    if 'cns' in item:
+        cart.cns = _clean_cns(item.get('cns'))
+    if 'validade_carteirinha' in item:
+        cart.validade_carteirinha = _parse_optional_date(item.get('validade_carteirinha'))
     if 'id_convenio' in item and item['id_convenio']:
         cart.id_convenio = item['id_convenio']
     if 'status' in item:
