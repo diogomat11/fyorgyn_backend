@@ -35,6 +35,21 @@ CREATE TABLE IF NOT EXISTS public.integracao_mapeamentos (
     CONSTRAINT uq_integracao_mapeamento UNIQUE (user_id, id_integrador, entidade, id_externo)
 );
 
+-- Reparo idempotente: em produção a tabela já existia (criada antes por create_all
+-- do SQLAlchemy, sem a constraint). Garante a UNIQUE exigida pelos ON CONFLICT abaixo.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'uq_integracao_mapeamento'
+          AND conrelid = 'public.integracao_mapeamentos'::regclass
+    ) THEN
+        ALTER TABLE public.integracao_mapeamentos
+            ADD CONSTRAINT uq_integracao_mapeamento
+            UNIQUE (user_id, id_integrador, entidade, id_externo);
+    END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS ix_mapeamento_pendentes
     ON public.integracao_mapeamentos (user_id, id_integrador, entidade)
     WHERE status IN ('pendente','conflito');

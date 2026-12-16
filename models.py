@@ -1129,7 +1129,11 @@ class IntegracaoMapeamento(Base):
     Plano: docs/plano_estrategia_mapeamento_integracoes.md (D2/D5). A integridade do
     id_canonico (polimórfico) é validada na aplicação (mapeamento_service)."""
     __tablename__ = "integracao_mapeamentos"
-    __table_args__ = {'schema': 'public', 'extend_existing': True}
+    __table_args__ = (
+        UniqueConstraint('user_id', 'id_integrador', 'entidade', 'id_externo',
+                         name='uq_integracao_mapeamento'),
+        {'schema': 'public', 'extend_existing': True}
+    )
 
     id = Column(BigInteger, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)

@@ -4,6 +4,16 @@
 
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
+## [2026-12-16] — Gate F1→F3: 6 migrations do de-para aplicadas em Produção (autorização expressa do PO)
+
+### Aplicado em Produção (`ourddwzetcbdjnbvamgj`) — D11 completo
+- **Snapshot pré-escrita** (`backend/scripts/snapshots/pre_gate_20261216_162410_*`): schema completo `public`+`worker` (240 KB) + dados das tabelas de configuração (26 KB, credenciais excluídas) + manifesto de contagens (agendamentos 20.728, carteirinhas 2.400, base_guias 10.504, migrations_log 117, última = 0130).
+- **Dry-run read-only** confirmou as 6 pendentes antes da escrita.
+- **Aplicadas com `--apply` (1 transação por arquivo + `migrations_log`)**: `0131_integracao_mapeamentos.sql`, `0133_user_integradores_config.sql`, `0135_relax_integrador_convenio.sql`, `0136_procedimentos_user_id.sql`, `0137_catalogo_importar_evoluir.sql`, `0138_agendamentos_surrogate.sql`.
+- **Incidente durante o gate (resolvido)**: 1ª tentativa da 0131 falhou limpa (rollback completo, exit 1) — a tabela já existia vazia em produção, criada antes por `create_all` do SQLAlchemy **sem** a constraint UNIQUE (ORM não a declarava). Correção: bloco de reparo idempotente `DO $$ ... ADD CONSTRAINT` na 0131 (testado no-op no local) + `UniqueConstraint` declarada no ORM `IntegracaoMapeamento`. Re-apply: **6/6 [OK]**.
+- **Pós-verificação (read-only, 100% verde)**: `migrations_log` 117 → **123** (termina em 0138); seeds de paridade — 6 convênios KNOWN_IDS `exato/ativo` (tenant 1 × {3,6,8,9,21,31}) + 3 unidades CLMF; OP `op_catalogo_importar` catalogada nos schemas worker (101 e 100) e public; `uq_integracao_mapeamento` presente; `user_integradores.config` JSONB ok; `integradores.id_convenio` e `integrador_operacoes.id_convenio` **nullable** (D10); `procedimentos.user_id` ok; `agendamentos.id` (surrogate) + `id_integrador` com **backfill 20.728/20.728 = 101** e `ux_agendamentos_tenant_integrador_externo` presente (D8).
+- **Código ainda NÃO deployado em produção** — próximo passo operacional: deploy do backend/worker (branches `feat/padronizacao-tiss`), depois ativar HMAC (`HUB_WEBHOOK_HMAC_SECRET` nos dois lados) e, após estabilidade, `HUB_PARAMS_SEM_CREDENCIAIS=1`.
+
 ## [2026-12-16] — Fase 3 (passo 3): credenciais-saem-do-params (D9/vault, passo compat) + gate acumulado F1→F3
 
 - **Descoberta que viabiliza**: o scraper CLMF **já tem fallback de banco** (`101-aba_clmf/core/scraper.py::_load_credentials` lê `user_convenios` quando params não trazem credenciais — padrão que o Evoluir já usava) e os OPs confirmar/falta **não leem credenciais dos params** (usam a sessão do scraper). Credenciais nos params eram redundantes.
