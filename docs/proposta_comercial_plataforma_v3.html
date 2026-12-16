@@ -1,0 +1,1094 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Proposta Comercial v3 – Plataforma Fyorgyn · HUB</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Sora:wght@500;600;700;800&display=swap');
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 15px; scroll-behavior: smooth; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background: #eef1f7;
+      color: #0f172a;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+      /* Force background colors/gradients to print in PDF export */
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    :root {
+      --ink: #0f172a;
+      --ink-soft: #334155;
+      --muted: #64748b;
+      --line: #e6eaf2;
+      --surface: #ffffff;
+      --bg: #eef1f7;
+
+      /* Brand palette */
+      --brand: #4f46e5;        /* indigo */
+      --brand-dk: #3730a3;
+      --brand-ink: #1e1b4b;
+      --brand-lt: #eef0ff;
+      --brand-tint: #f5f6ff;
+      --accent: #06b6d4;       /* cyan accent */
+      --accent-lt: #ecfeff;
+
+      --green: #059669;
+      --green-lt: #ecfdf5;
+      --red: #e11d48;
+      --red-lt: #fff1f4;
+      --amber: #d97706;
+      --amber-lt: #fffbeb;
+
+      --grad-brand: linear-gradient(135deg, #4f46e5 0%, #3730a3 55%, #1e1b4b 100%);
+      --grad-aurora: radial-gradient(120% 120% at 80% 0%, rgba(6,182,212,.35) 0%, rgba(6,182,212,0) 50%),
+                     radial-gradient(100% 100% at 0% 100%, rgba(99,102,241,.30) 0%, rgba(99,102,241,0) 55%);
+
+      --shadow-sm: 0 1px 2px rgba(15,23,42,.05), 0 1px 3px rgba(15,23,42,.06);
+      --shadow-md: 0 10px 30px -12px rgba(30,27,75,.18), 0 2px 6px rgba(15,23,42,.05);
+      --shadow-lg: 0 30px 60px -20px rgba(30,27,75,.30);
+      --radius: 16px;
+      --radius-lg: 22px;
+    }
+
+    /* ============ LAYOUT ============ */
+    .page { max-width: 1000px; margin: 0 auto; padding: 0 20px 80px; }
+
+    /* ============ HERO ============ */
+    .hero {
+      position: relative;
+      overflow: hidden;
+      color: #fff;
+      background: var(--grad-brand);
+      border-radius: 0 0 26px 26px;
+      padding: 0 44px 30px;
+      margin: 0 -20px 34px;
+      box-shadow: var(--shadow-lg);
+    }
+    .hero::before {
+      content: ''; position: absolute; inset: 0;
+      background: var(--grad-aurora);
+      pointer-events: none;
+    }
+    .hero::after {
+      content: ''; position: absolute; inset: 0;
+      background-image:
+        radial-gradient(circle at 1px 1px, rgba(255,255,255,.07) 1px, transparent 0);
+      background-size: 22px 22px;
+      mask-image: linear-gradient(180deg, rgba(0,0,0,.6), transparent 70%);
+      pointer-events: none;
+    }
+    .hero-inner { position: relative; z-index: 2; }
+    .hero-body { padding-top: 22px; }
+    /* Single continuous white band across the full top of the hero */
+    .hero-top {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+      background: #ffffff;
+      /* bleed past the hero horizontal padding so the band touches both edges */
+      margin: 0 -44px;
+      padding: 14px 44px;
+      border-bottom: 1px solid #e6eaf2;
+      position: relative;
+      z-index: 3;
+    }
+    /* Logo groups are transparent — they sit on the continuous white band */
+    .brand-left, .brand-right {
+      background: transparent; padding: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      box-shadow: none;
+      flex: 0 1 auto;
+    }
+    .brand-left { min-width: auto; }
+    .brand-right { min-width: auto; }
+    /* Fyorgyn 200px, Clínica 100px */
+    .brand-logo { height: 200px; width: auto; object-fit: contain; }
+    .brand-right .client-logo { height: 100px; width: auto; object-fit: contain; }
+    .brand-name {
+      font-family: 'Sora', sans-serif; font-size: 15px; font-weight: 700;
+      letter-spacing: 1.5px; text-transform: uppercase; color: #1e1b4b;
+      line-height: 1.3; text-align: center;
+    }
+    .brand-name small {
+      display: block; font-size: 11px; font-weight: 500; letter-spacing: 1px;
+      color: #64748b; text-transform: uppercase;
+    }
+    /* Client name: increased font size */
+    .brand-right .client-name {
+      font-family: 'Sora', sans-serif; font-size: 14px; font-weight: 700;
+      letter-spacing: .5px; color: #1e1b4b; text-align: center; line-height: 1.3;
+    }
+    .pill-confid {
+      background: rgba(255,255,255,.14);
+      border: 1px solid rgba(255,255,255,.32);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 10px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase;
+      display: inline-flex; align-items: center; gap: 6px;
+      align-self: flex-start;
+    }
+    .hero h1 {
+      font-family: 'Sora', sans-serif;
+      font-size: clamp(1.4rem, 3.2vw, 1.95rem);
+      font-weight: 700; line-height: 1.15; letter-spacing: -.5px;
+      margin: 6px 0 10px;
+    }
+    .hero h1 .hl { color: #67e8f9; }
+    .hero-sub {
+      font-size: .92rem; color: rgba(255,255,255,.85);
+      max-width: 620px; font-weight: 300; line-height: 1.6;
+    }
+    .hero-meta {
+      display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap;
+    }
+    .hero-meta .chip {
+      background: rgba(255,255,255,.12);
+      border: 1px solid rgba(255,255,255,.22);
+      border-radius: 8px; padding: 6px 12px;
+      font-size: 11.5px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 6px;
+      backdrop-filter: blur(4px);
+    }
+    .hero-stats {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 0; margin-top: 20px;
+      border-top: 1px solid rgba(255,255,255,.18);
+      padding-top: 16px;
+    }
+    .hero-stat { padding: 0 14px; border-left: 1px solid rgba(255,255,255,.12); }
+    .hero-stat:first-child { border-left: none; padding-left: 0; }
+    .hero-stat-num {
+      font-family: 'Sora', sans-serif; font-weight: 700; font-size: 1.15rem; line-height: 1;
+      color: #fff;
+    }
+    .hero-stat-num .accent { color: #67e8f9; }
+    .hero-stat-label { font-size: 10.5px; color: rgba(255,255,255,.72); margin-top: 4px; font-weight: 500; }
+
+    /* ============ SECTION ============ */
+    section { margin-bottom: 44px; }
+    .sec-head {
+      display: flex; align-items: center; gap: 14px; margin-bottom: 22px;
+    }
+    .sec-ico {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: var(--brand-lt); color: var(--brand);
+      display: grid; place-items: center; font-size: 20px; flex-shrink: 0;
+    }
+    .sec-title-wrap { flex: 1; }
+    .sec-eyebrow {
+      font-family: 'Sora', sans-serif; font-size: 11px; font-weight: 700;
+      letter-spacing: 2px; text-transform: uppercase; color: var(--brand);
+    }
+    .sec-title {
+      font-family: 'Sora', sans-serif; font-size: 1.45rem; font-weight: 700;
+      color: var(--brand-ink); letter-spacing: -.4px; line-height: 1.2; margin-top: 2px;
+    }
+    .sec-num {
+      font-family: 'Sora', sans-serif; font-weight: 800; font-size: 14px;
+      color: var(--brand); opacity: .35;
+    }
+
+    /* ============ CARDS ============ */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 28px 30px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card-title {
+      font-weight: 700; font-size: 1.06rem; color: var(--brand-ink);
+      margin-bottom: 16px; display: flex; align-items: center; gap: 10px;
+    }
+    .lead { font-size: 14.5px; color: var(--ink-soft); margin-bottom: 18px; }
+
+    /* Lists */
+    .ico-list { list-style: none; }
+    .ico-list li { position: relative; padding-left: 32px; margin-bottom: 14px; font-size: 14.5px; color: var(--ink-soft); }
+    .ico-list li strong { color: var(--ink); font-weight: 700; }
+    .ico-list.dor li::before {
+      content: ''; position: absolute; left: 0; top: 3px;
+      width: 20px; height: 20px; border-radius: 50%;
+      background: var(--red-lt); color: var(--red);
+      background-image: linear-gradient(var(--red),var(--red)),
+        radial-gradient(circle at center, #fff 0 2px, transparent 2.5px);
+      background-clip: padding-box;
+    }
+    .ico-list.dor li::after {
+      content: '✕'; position: absolute; left: 6px; top: 3px; color: var(--red); font-weight: 800; font-size: 12px;
+    }
+    .ico-list.sol li::before {
+      content: '✓'; position: absolute; left: 2px; top: 1px;
+      width: 22px; height: 22px; border-radius: 50%;
+      background: var(--green); color: #fff; font-weight: 800; font-size: 13px;
+      display: grid; place-items: center;
+    }
+
+    /* Badges */
+    .badge {
+      border-radius: 6px; padding: 3px 10px; font-size: 11px; font-weight: 700; letter-spacing: .5px;
+    }
+    .badge-brand { background: var(--brand-lt); color: var(--brand); }
+    .badge-green { background: var(--green-lt); color: var(--green); }
+    .badge-amber { background: var(--amber-lt); color: var(--amber); }
+    .badge-red   { background: var(--red-lt);   color: var(--red); }
+    .badge-cyan  { background: var(--accent-lt); color: #0e7490; }
+
+    /* ============ TABLE ============ */
+    .tbl-wrap { overflow-x: auto; border-radius: 14px; border: 1px solid var(--line); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    thead th {
+      background: #f8fafc; font-weight: 700; font-size: 11px; letter-spacing: .5px;
+      text-transform: uppercase; padding: 12px 12px; text-align: left; color: var(--muted);
+      border-bottom: 2px solid var(--line); white-space: nowrap;
+    }
+    thead th:not(:first-child) { text-align: right; }
+    tbody td { padding: 11px 12px; border-bottom: 1px solid #f1f5f9; color: var(--ink); vertical-align: middle; }
+    tbody td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #fafbff; }
+    .total-row td {
+      font-weight: 800; font-size: 14.5px; background: var(--brand-tint);
+      border-top: 2px solid var(--brand-lt) !important; color: var(--brand-ink);
+    }
+    .new-row td { background: #fbfcfe; }
+    /* First column: keep label + badge on one line, give it priority room */
+    td .badge { display: inline-block; margin-left: 4px; vertical-align: middle; }
+    /* Seasonality table: harmonized single-line rows */
+    .saz-table td, .saz-table th { padding-top: 13px; padding-bottom: 13px; }
+    .saz-legend { display:flex; gap:18px; flex-wrap:wrap; margin-top:14px; font-size:12px; color:var(--muted); }
+    .saz-legend span { display:inline-flex; align-items:center; gap:6px; }
+    .saz-dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
+
+    /* Info box */
+    .info-box {
+      border-radius: 12px; padding: 16px 20px; font-size: 14px;
+      display: flex; gap: 12px; align-items: flex-start; margin-top: 16px;
+    }
+    .info-box.blue   { background: var(--brand-lt);  border-left: 4px solid var(--brand); }
+    .info-box.green  { background: var(--green-lt);  border-left: 4px solid var(--green); }
+    .info-box.amber  { background: var(--amber-lt);  border-left: 4px solid var(--amber); }
+    .info-box.cyan   { background: var(--accent-lt); border-left: 4px solid #0e7490; }
+    .info-box-icon { font-size: 19px; flex-shrink: 0; margin-top: 1px; }
+    .info-box strong { display: block; font-weight: 700; margin-bottom: 2px; color: var(--ink); }
+
+    /* ============ PRICE HERO CARD ============ */
+    .price-card {
+      position: relative; overflow: hidden;
+      background: var(--grad-brand); color: #fff;
+      border-radius: var(--radius-lg); padding: 28px 34px;
+      display: flex; justify-content: space-between; align-items: center; gap: 24px;
+      margin-bottom: 22px; box-shadow: var(--shadow-md);
+    }
+    .price-card::before {
+      content:''; position:absolute; right:-40px; top:-40px; width:220px; height:220px;
+      border-radius:50%; background: radial-gradient(circle, rgba(103,232,249,.35), transparent 70%);
+    }
+    .price-info { position: relative; z-index: 1; }
+    .price-info h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; opacity: .85; margin-bottom: 6px; font-weight: 700; }
+    .price-value { font-family: 'Sora', sans-serif; font-size: 1.5rem; font-weight: 700; line-height: 1.15; letter-spacing: -.3px; }
+    .price-value .cur { font-size: .82rem; font-weight: 600; opacity: .85; margin-right: 3px; vertical-align: .35em; }
+    .price-suffix { font-size: 12.5px; opacity: .85; font-weight: 400; margin-top: 5px; }
+    .price-details { position: relative; z-index: 1; text-align: right; font-size: 13.5px; max-width: 320px; opacity: .92; }
+    .price-details strong { font-weight: 700; }
+
+    /* ============ BAR CHART ============ */
+    .bar-row { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+    .bar-label { font-size: 13px; font-weight: 600; width: 230px; flex-shrink: 0; color: var(--ink-soft); }
+    .bar-track { flex: 1; background: #eef1f7; border-radius: 8px; height: 30px; overflow: hidden; position: relative; }
+    .bar-fill {
+      height: 100%; border-radius: 8px; display: flex; align-items: center; padding-left: 14px;
+      font-size: 12.5px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums;
+    }
+
+    /* ============ MODULES GRID ============ */
+    .modules-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .module-card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 24px; transition: transform .15s ease, box-shadow .15s ease;
+    }
+    .module-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+    .module-header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px dashed var(--line); }
+    .module-icon {
+      width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 22px;
+    }
+    .module-icon.blue  { background: var(--brand-lt); }
+    .module-icon.green { background: var(--green-lt); }
+    .module-name { font-weight: 700; font-size: 16px; color: var(--brand-ink); font-family: 'Sora', sans-serif; }
+    .module-volume { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .module-item { display: flex; align-items: flex-start; gap: 9px; font-size: 13px; margin-bottom: 9px; color: var(--ink-soft); line-height: 1.5; }
+    .module-item::before {
+      content: '✓'; flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%;
+      background: var(--green-lt); color: var(--green); font-weight: 800; font-size: 11px;
+      display: grid; place-items: center; margin-top: 1px;
+    }
+
+    /* ============ COMPARE GRID ============ */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr 1.2fr;
+      grid-auto-rows: minmax(46px, auto);
+      border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+    }
+    .compare-head {
+      font-weight: 700; font-size: 13.5px; text-align: center; padding: 16px 14px;
+      font-family: 'Sora', sans-serif; border-bottom: 2px solid var(--line);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .compare-cell {
+      padding: 11px 16px; border-bottom: 1px solid #eef2f7;
+      display: flex; align-items: center; gap: 7px;
+      font-size: 12.5px; color: var(--ink-soft); line-height: 1.4;
+    }
+    .compare-cell.crit { font-weight: 600; color: var(--ink); font-size: 12.5px; background: #f8fafc; }
+    .compare-cell.clt  { background: #fff; }
+    .compare-cell.hub  { background: #f0fdf4; }
+    /* remove bottom border on last row (row 8 = 3 cols) */
+    .compare-grid > div:nth-last-child(-n+3) { border-bottom: none; }
+    .cmp-icon { font-size: 14px; flex-shrink: 0; }
+    /* RECOMENDADO tag overlays the HUB head */
+    .compare-head.hub-head { position: relative; }
+    .compare-head.hub-head::after {
+      content: 'RECOMENDADO'; position: absolute; top: 8px; right: 10px;
+      font-size: 8.5px; font-weight: 800; letter-spacing: 1px; color: var(--green);
+      background: #fff; padding: 2px 7px; border-radius: 5px; border: 1px solid #bbf7d0;
+    }
+
+    /* ============ TIMELINE ============ */
+    .timeline { position: relative; padding-left: 34px; }
+    .timeline::before { content: ''; position: absolute; left: 9px; top: 4px; bottom: 4px; width: 2px; background: var(--brand-lt); }
+    .tl-item { position: relative; margin-bottom: 22px; }
+    .tl-item::before {
+      content: ''; position: absolute; left: -29px; top: 4px; width: 18px; height: 18px; border-radius: 50%;
+      background: #fff; border: 3px solid var(--brand); box-shadow: 0 0 0 4px var(--brand-lt);
+    }
+    .tl-item.done::before { background: var(--brand); }
+    .tl-phase { font-size: 12px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: var(--brand); margin-bottom: 3px; font-family: 'Sora', sans-serif; }
+    .tl-desc { font-size: 14px; color: var(--ink-soft); }
+
+    /* ============ EXPANSION SECTION ============ */
+    .expansion-banner {
+      background: linear-gradient(135deg, #0f766e 0%, #0d9488 50%, #06b6d4 100%);
+      color: #fff; border-radius: var(--radius-lg); padding: 30px 34px;
+      margin-bottom: 22px; position: relative; overflow: hidden;
+      box-shadow: var(--shadow-md);
+    }
+    .expansion-banner::before {
+      content:''; position:absolute; inset:0;
+      background: radial-gradient(80% 100% at 90% 0%, rgba(255,255,255,.18), transparent 60%);
+    }
+    .expansion-banner h3 {
+      font-family:'Sora',sans-serif; font-size: 1.5rem; font-weight: 700; position: relative; z-index:1;
+      margin-bottom: 8px;
+    }
+    .expansion-banner p { position: relative; z-index:1; opacity: .92; font-size: 14.5px; max-width: 680px; }
+
+    .expand-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .expand-card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 22px; position: relative; transition: transform .15s ease, box-shadow .15s ease;
+      overflow: hidden;
+    }
+    .expand-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-md); }
+    .expand-card::before {
+      content:''; position:absolute; top:0; left:0; right:0; height:4px;
+      background: var(--grad-brand);
+    }
+    .expand-card.teal::before { background: linear-gradient(90deg, #0d9488, #06b6d4); }
+    .expand-card.indigo::before { background: linear-gradient(90deg, #4f46e5, #3730a3); }
+    .expand-card.slate::before { background: linear-gradient(90deg, #475569, #334155); }
+    .expand-logo {
+      font-family: 'Sora', sans-serif; font-weight: 800; font-size: 1.25rem;
+      letter-spacing: -.3px; margin-bottom: 4px; color: var(--ink);
+    }
+    .expand-tag { font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
+    .expand-status {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11.5px; font-weight: 700;
+      padding: 4px 10px; border-radius: 999px; margin-bottom: 14px;
+    }
+    .expand-status.ready { background: var(--green-lt); color: var(--green); }
+    .expand-status.onreq { background: var(--amber-lt); color: var(--amber); }
+    .expand-status.built  { background: var(--accent-lt); color: #0e7490; }
+    .expand-status.progress { background: var(--amber-lt); color: var(--amber); }
+    .expand-feats.in-progress li::before { background: var(--amber); }
+    .expand-card.teal .expand-feats.in-progress li::before { background: var(--amber); }
+    .expand-desc { font-size: 13px; color: var(--ink-soft); line-height: 1.55; margin-bottom: 14px; }
+    .expand-feats { list-style: none; }
+    .expand-feats li {
+      font-size: 12.5px; color: var(--ink-soft); padding: 5px 0 5px 18px; position: relative;
+    }
+    .expand-feats li::before {
+      content: ''; position: absolute; left: 2px; top: 11px; width: 6px; height: 6px;
+      border-radius: 50%; background: var(--brand);
+    }
+    .expand-card.teal .expand-feats li::before { background: #0d9488; }
+
+    .expansion-note {
+      display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: start;
+      background: #f8fafc; border: 1px dashed var(--line); border-radius: 12px; padding: 18px 22px; margin-top: 18px;
+    }
+    .expansion-note .ic { font-size: 22px; }
+    .expansion-note p { font-size: 13.5px; color: var(--ink-soft); }
+    .expansion-note strong { color: var(--ink); }
+
+    /* Roadmap */
+    .roadmap { display: flex; gap: 0; align-items: stretch; margin-top: 6px; }
+    .road-step {
+      flex: 1; padding: 16px 14px; background: var(--surface); border: 1px solid var(--line);
+      position: relative; text-align: center;
+    }
+    .road-step:not(:last-child) { border-right: none; }
+    .road-step:first-child { border-radius: 12px 0 0 12px; }
+    .road-step:last-child  { border-radius: 0 12px 12px 0; }
+    .road-step::after {
+      content:''; position:absolute; right:-11px; top:50%; transform: translateY(-50%);
+      width: 22px; height: 22px; background: var(--surface);
+      border-top: 1px solid var(--line); border-right: 1px solid var(--line);
+      transform: translateY(-50%) rotate(45deg); z-index: 1;
+    }
+    .road-step:last-child::after { display: none; }
+    .road-step-ico { font-size: 20px; margin-bottom: 6px; }
+    .road-step-t { font-size: 12.5px; font-weight: 700; color: var(--brand-ink); font-family: 'Sora',sans-serif; }
+    .road-step-s { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    /* ============ FOOTER ============ */
+    .footer {
+      margin-top: 64px; padding: 28px 30px;
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap;
+      box-shadow: var(--shadow-sm);
+    }
+    .footer-brand { font-family: 'Sora', sans-serif; font-weight: 800; font-size: 18px; color: var(--brand-ink); display: flex; align-items: center; gap: 10px; }
+    .footer-brand .mk {
+      width: 30px; height: 30px; border-radius: 8px; background: var(--grad-brand);
+      display: grid; place-items: center; color: #fff; font-size: 15px;
+    }
+    .footer-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .footer-cta { text-align: right; font-size: 12.5px; color: var(--muted); }
+    .footer-cta strong { color: var(--brand); font-weight: 700; }
+
+    /* Responsive */
+    @media (max-width: 760px) {
+      .modules-grid, .expand-grid { grid-template-columns: 1fr; }
+      .compare-grid { grid-template-columns: 1fr; }
+      .compare-cell.crit { border-top: 2px solid var(--line); margin-top: 0; }
+      .hero { padding: 22px 20px 26px; border-radius: 0 0 20px 20px; }
+      .hero-top { flex-direction: column; align-items: stretch; gap: 24px; }
+      .brand-left, .brand-right { min-width: 0; }
+      .brand-logo { height: 140px; }
+      .brand-right .client-logo { height: 80px; }
+      .hero-stats { grid-template-columns: 1fr 1fr; gap: 16px 0; }
+      .hero-stat { border-left: none; padding: 0; }
+      .price-card { flex-direction: column; align-items: flex-start; }
+      .price-details { text-align: left; }
+      .roadmap { flex-direction: column; }
+      .road-step::after { display: none; }
+      .bar-label { width: 100%; }
+    }
+    @media print {
+      /* Preserve ALL backgrounds, gradients and colors when printing / Save as PDF */
+      html, body, *, *::before, *::after {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      body { background: #fff; }
+      .page { padding: 0; max-width: 100%; }
+      .hero {
+        border-radius: 0; margin: 0 0 24px; box-shadow: none;
+        background: var(--grad-brand) !important;
+      }
+      /* keep the top white band solid white */
+      .hero-top { background: #ffffff !important; }
+      /* keep gradient price card and expansion banner */
+      .price-card { background: var(--grad-brand) !important; }
+      .expansion-banner {
+        background: linear-gradient(135deg, #0f766e 0%, #0d9488 50%, #06b6d4 100%) !important;
+      }
+      .module-card:hover, .expand-card:hover { transform: none; box-shadow: none; }
+      /* avoid awkward page breaks inside cards */
+      .card, .module-card, .expand-card, .compare-grid, table { break-inside: avoid; page-break-inside: avoid; }
+      section { break-inside: avoid-page; }
+    }
+  </style>
+</head>
+<body>
+<div class="page">
+
+  <!-- ===================== HERO ===================== -->
+  <header class="hero">
+    <div class="hero-inner">
+      <div class="hero-top">
+        <div class="brand-left">
+          <img src="logo_Fyorgyn.png" alt="Fyorgyn · HUB" class="brand-logo" />
+        </div>
+        <div class="brand-right">
+          <img src="logo_larissa.png" alt="Clínica Larissa Martins Ferreira" class="client-logo" />
+          <span class="client-name">Clínica Larissa Martins Ferreira</span>
+        </div>
+      </div>
+
+      <div class="hero-body">
+        <span class="pill-confid">🔒 Confidencial</span>
+
+        <h1>Proposta Comercial — <span class="hl">Automação Inteligente</span> de Faturamento</h1>
+        <p class="hero-sub">
+          Plataforma operacional full-time que centraliza, automatiza e audita toda a esteira de faturamento
+          dos convênios da clínica — com custo variável por atendimento e expansão modular sob demanda.
+        </p>
+
+        <div class="hero-meta">
+          <span class="chip">📅 Julho / 2026</span>
+          <span class="chip">💡 Modelo Variável Pay-per-Use</span>
+          <span class="chip">🧩 Expansão modular</span>
+        </div>
+
+        <div class="hero-stats">
+          <div class="hero-stat">
+            <div class="hero-stat-num">24<span class="accent">/7</span></div>
+            <div class="hero-stat-label">Operação ininterrupta</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-num">17</div>
+            <div class="hero-stat-label">Fluxos automatizados</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-num"><span class="cur" style="font-size:.8rem;opacity:.8;">R$</span> 0,70</div>
+            <div class="hero-stat-label">Por atendimento</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-num">10,9<span class="accent">%</span></div>
+            <div class="hero-stat-label">Economia anual</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================== 01 · DESAFIO ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">🎯</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Diagnóstico</div>
+        <div class="sec-title">Do Gargalo Operacional à Solução</div>
+      </div>
+      <div class="sec-num">01</div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🔴 Cenário Atual — Dores Operacionais e Financeiras</div>
+      <ul class="ico-list dor">
+        <li><strong>Fluxos operacionais fragmentados:</strong> faturamento, conciliação e envio de guias acontecem de forma manual e descentralizada em múltiplos sistemas.</li>
+        <li><strong>Vulnerabilidade a erros:</strong> digitação manual, lenta e repetitiva eleva falhas operacionais, glosas e atrasos no repasse.</li>
+        <li><strong>Alto custo fixo de reposição:</strong> manter a operação exige a contratação CLT, criando despesa fixa que não acompanha a sazonalidade da clínica.</li>
+        <li><strong>Sazonalidade descompensada:</strong> em férias escolares e recesso de dezembro o faturamento cai, mas a folha permanece estável — pesando no caixa.</li>
+        <li><strong>Risco trabalhista embutido:</strong> passivos rescisórios, FGTS e encargos permanentes sobre a operação humana.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🟢 A Solução Fyorgyn · HUB — Eficiência, Escala e Economia</div>
+      <ul class="ico-list sol">
+        <li><strong>Automação end-to-end:</strong> centralização de todas as etapas (solicitação, execução, protocolo SADT e conciliação) integradas à rotina da clínica.</li>
+        <li><strong>Operação contínua:</strong> 24h, 7 dias por semana, sem afastamentos, férias ou atrasos operacionais.</li>
+        <li><strong>Custo direto variável:</strong> o modelo comercial se adapta ao volume real — você paga apenas pelos atendimentos processados.</li>
+        <li><strong>Risco trabalhista zero:</strong> mitigação absoluta de passivos jurídicos, encargos e gestão de pessoas.</li>
+        <li><strong>Auditoria nativa:</strong> conciliação automática de agendamentos realizados <em>vs.</em> faturados, com logs rastreáveis.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ===================== 02 · FLUXOS ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">🤖</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Escopo</div>
+        <div class="sec-title">Fluxos Automatizados e Centralizados</div>
+      </div>
+      <div class="sec-num">02</div>
+    </div>
+
+    <div class="card">
+      <p class="lead">A plataforma assume toda a esteira operacional dos principais convênios da clínica, eliminando digitação manual e garantindo segurança na auditoria financeira.</p>
+
+      <div class="modules-grid">
+        <!-- IPASGO -->
+        <div class="module-card">
+          <div class="module-header">
+            <div class="module-icon blue">🏛️</div>
+            <div>
+              <div class="module-name">Fluxo Completo · IPASGO</div>
+              <div class="module-volume">Volume médio: ~2.800 sessões/mês</div>
+            </div>
+          </div>
+          <div class="module-item">Execução de guias e registro das sessões no portal IPASGO</div>
+          <div class="module-item">Impressão automatizada de guias de atendimento</div>
+          <div class="module-item">Confirmação direta de agendamentos no Sistema ABA</div>
+          <div class="module-item">Consulta de agendamentos futuros</div>
+          <div class="module-item">Monitoramento em tempo real do status de autorizações no IPASGO</div>
+          <div class="module-item">Protocolo SADT (Beta): upload, leitura inteligente, extração de dados e renomeação de arquivos</div>
+          <div class="module-item">Conciliação por auditoria de agendados vs. faturados</div>
+        </div>
+
+        <!-- UNIMED -->
+        <div class="module-card">
+          <div class="module-header">
+            <div class="module-icon green">🟢</div>
+            <div>
+              <div class="module-name">Fluxo Completo · Unimed</div>
+              <div class="module-volume">Volume médio: ~9.000 sessões/mês</div>
+            </div>
+          </div>
+          <div class="module-item">Registro de execução e processamento no portal Unimed</div>
+          <div class="module-item">Impressão automatizada de fichas de faturamento</div>
+          <div class="module-item">Envio eletrônico de PEI automático</div>
+          <div class="module-item">Confirmação direta de agendamentos no Sistema ABA</div>
+          <div class="module-item">Consulta de agendamentos futuros</div>
+          <div class="module-item">Protocolo SADT: upload, leitura inteligente de fichas, extração de dados e renomeação de arquivos</div>
+          <div class="module-item">Conciliação por auditoria de agendados vs. faturados</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 03 · CUSTO CLT ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">👥</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Referência de Mercado</div>
+        <div class="sec-title">Custo Real por CLT Mensal</div>
+      </div>
+      <div class="sec-num">03</div>
+    </div>
+
+    <div class="card">
+      <p class="lead">
+        Custo mensal real de manutenção (reposição) de um colaborador administrativo sob o regime
+        <strong>Simples Nacional — Anexo III</strong>.
+      </p>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rubrica do Custo CLT</th>
+              <th>Valor Mensal (R$)</th>
+              <th style="text-align:left;">Base de Cálculo / Composição</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Salário Base</td><td>2.200,00</td><td style="text-align:left; color:var(--muted);">Piso da categoria profissional</td></tr>
+            <tr><td>Plano de Saúde</td><td>300,00</td><td style="text-align:left; color:var(--muted);">Plano empresarial básico</td></tr>
+            <tr><td>Vale Alimentação (VA)</td><td>480,00</td><td style="text-align:left; color:var(--muted);">Benefício mensal da equipe</td></tr>
+            <tr><td>Previsão de Horas Extras</td><td>30,00</td><td style="text-align:left; color:var(--muted);">~2h/mês (R$10/h + 50%)</td></tr>
+            <tr><td>Bonificação Mensal</td><td>120,00</td><td style="text-align:left; color:var(--muted);">Provisão mensal (R$360 trimestral)</td></tr>
+            <tr class="new-row"><td>Provisão de 13º (1/12)</td><td>195,83</td><td style="text-align:left; color:var(--muted);">Proporcional sobre remuneração</td></tr>
+            <tr class="new-row"><td>Provisão de Férias (1/12)</td><td>195,83</td><td style="text-align:left; color:var(--muted);">Proporcional sobre remuneração</td></tr>
+            <tr class="new-row"><td>Terço Constitucional (1/36)</td><td>65,28</td><td style="text-align:left; color:var(--muted);">1/3 da provisão de férias</td></tr>
+            <tr class="new-row"><td>FGTS (8%)</td><td>188,00</td><td style="text-align:left; color:var(--muted);">8% sobre remuneração + provisões</td></tr>
+            <tr class="new-row"><td>Multa Rescisória (40% FGTS)</td><td>75,20</td><td style="text-align:left; color:var(--muted);">Reserva preventiva mensal</td></tr>
+            <tr class="total-row"><td>Subtotal Custo Direto</td><td>3.850,14</td><td style="text-align:left;">Desembolso direto do colaborador CLT</td></tr>
+            <tr><td>Adicional de Terceirização (6%)</td><td>231,01</td><td style="text-align:left; color:var(--muted);">Imposto PJ Anexo III (provisões em caixa)</td></tr>
+            <tr class="total-row"><td><strong>Custo CLT Mensal Consolidado</strong></td><td><strong>4.081,15</strong></td><td style="text-align:left;"><strong>Custo total mensal para a clínica</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="info-box blue">
+        <span class="info-box-icon">📊</span>
+        <div>
+          <strong>Projeção CLT anual: R$ 48.973,80</strong>
+          Considerando a manutenção do contrato de serviços técnicos atual (R$ 5.000/mês), a despesa operacional anual total com a manutenção/reposição do profissional CLT atinge <strong>R$ 108.973,80</strong>.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 04 · PROPOSTA ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">💎</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Investimento</div>
+        <div class="sec-title">Plataforma Fyorgyn · HUB</div>
+      </div>
+      <div class="sec-num">04</div>
+    </div>
+
+    <div class="price-card">
+      <div class="price-info">
+        <h3>Investimento por Atendimento</h3>
+        <div class="price-value"><span class="cur">R$</span> 0,70</div>
+        <div class="price-suffix">por sessão / atendimento processado</div>
+      </div>
+      <div class="price-details">
+        <strong>Módulos inclusos:</strong> IPASGO (9 fluxos) e Unimed (8 fluxos).
+        Sem taxas de licenciamento, setup ou suporte inicial.<br><br>
+        Modelo variável puro: pague exclusivamente pelo volume processado de forma ativa.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Análise Comparativa de Sazonalidade (Mensal)</div>
+      <p class="lead">
+        Custo mensal variável do HUB (R$ 0,70/atendimento) <em>vs.</em> custo fixo de CLT + Contrato Fixo de Suporte (R$ 9.081,15).
+      </p>
+
+      <div class="tbl-wrap">
+        <table class="saz-table">
+          <colgroup>
+            <col style="width:13%"><col style="width:16%"><col style="width:20%"><col style="width:20%"><col style="width:31%">
+          </colgroup>
+          <thead>
+            <tr>
+              <th style="text-align:left;">Situação</th>
+              <th>Volume</th>
+              <th>Custo HUB</th>
+              <th>Fixo + CLT</th>
+              <th>Economia Mensal</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="white-space:nowrap;"><strong>Mês Base</strong></td>
+              <td>11.800</td><td>R$ 8.260,00</td><td>R$ 9.081,15</td>
+              <td style="color:var(--green); font-weight:700; white-space:nowrap;">✅ R$ 821,15 · 9,0%</td>
+            </tr>
+            <tr>
+              <td style="white-space:nowrap;"><strong>Baixo Fluxo</strong></td>
+              <td>9.440</td><td>R$ 6.608,00</td><td>R$ 9.081,15</td>
+              <td style="color:var(--green); font-weight:700; white-space:nowrap;">✅ R$ 2.473,15 · 27,2%</td>
+            </tr>
+            <tr>
+              <td style="white-space:nowrap;"><strong>Dezembro</strong></td>
+              <td>8.850</td><td>R$ 6.195,00</td><td>R$ 9.081,15</td>
+              <td style="color:var(--green); font-weight:700; white-space:nowrap;">✅ R$ 2.886,15 · 31,8%</td>
+            </tr>
+            <tr>
+              <td style="white-space:nowrap;"><strong>Alto Fluxo</strong></td>
+              <td>13.570</td><td>R$ 9.499,00</td><td>R$ 9.081,15</td>
+              <td style="color:var(--brand); font-weight:700; white-space:nowrap;">Plataforma +R$ 417,85 *</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="saz-legend">
+        <span><span class="saz-dot" style="background:var(--brand);"></span> <strong>Mês Base:</strong> volume padrão (11.800)</span>
+        <span><span class="saz-dot" style="background:var(--amber);"></span> <strong>Baixo Fluxo:</strong> férias escolares (−20%)</span>
+        <span><span class="saz-dot" style="background:var(--amber);"></span> <strong>Dezembro:</strong> recesso clínico (−25%)</span>
+        <span><span class="saz-dot" style="background:var(--accent);"></span> <strong>Alto Fluxo:</strong> pico operacional (+15%)</span>
+      </div>
+      <p style="margin-top:10px; font-size:12.5px; color:var(--muted);">
+        * No mês de alto fluxo, a plataforma acompanha o pico de atendimentos (+R$ 417,85), compensado diretamente pelo aumento proporcional de receita líquida auferida pela clínica.
+      </p>
+    </div>
+  </section>
+
+  <!-- ===================== 05 · ECONOMIA ANUAL ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">📈</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Resultado</div>
+        <div class="sec-title">Comparativo de Economia Anual</div>
+      </div>
+      <div class="sec-num">05</div>
+    </div>
+
+    <div class="card">
+      <p class="lead">Projeção de despesas acumuladas em 12 meses (11 meses normais + 1 mês de recesso em dezembro).</p>
+
+      <div class="bar-row">
+        <div class="bar-label">CLT + Contrato Fixo</div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:100%; background:linear-gradient(90deg,#e11d48,#fb7185);">R$ 108.973,80 / ano</div>
+        </div>
+      </div>
+
+      <div class="bar-row" style="margin-bottom:22px;">
+        <div class="bar-label">Fyorgyn · HUB (@R$0,70)</div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:89.1%; background:linear-gradient(90deg,#4f46e5,#06b6d4);">R$ 97.055,00 / ano</div>
+        </div>
+      </div>
+
+      <div class="info-box green">
+        <span class="info-box-icon">💚</span>
+        <div>
+          <strong>Economia líquida garantida: R$ 11.918,80 / ano (10,9% de redução)</strong>
+          A plataforma entrega conformidade e cobertura total por custo inferior à manutenção de um colaborador físico, blindando o caixa da clínica contra custos fixos em períodos de baixa sazonalidade.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 06 · BENEFÍCIOS ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">✨</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Vantagem Competitiva</div>
+        <div class="sec-title">Benefícios de Negócio</div>
+      </div>
+      <div class="sec-num">06</div>
+    </div>
+
+    <div class="card" style="padding:0; overflow:hidden;">
+      <div class="compare-grid">
+        <!-- Header row -->
+        <div class="compare-head" style="color:var(--muted);">Critério Analisado</div>
+        <div class="compare-head" style="color:var(--red);">Contratação CLT</div>
+        <div class="compare-head hub-head" style="color:var(--green);">Fyorgyn · HUB</div>
+
+        <!-- Row 1: Modelo financeiro -->
+        <div class="compare-cell crit">Modelo financeiro</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🔴</span> Despesa fixa</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> Custo variável real</div>
+
+        <!-- Row 2: Comportamento de custo -->
+        <div class="compare-cell crit">Comportamento de custo</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🔴</span> Estável mesmo sem faturamento</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> Acompanha o fluxo da clínica</div>
+
+        <!-- Row 3: Controle e validação -->
+        <div class="compare-cell crit">Controle e validação</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🟡</span> Dependência excessiva de revisão humana</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> Auditoria nativa</div>
+
+        <!-- Row 4: Flexibilidade e escala -->
+        <div class="compare-cell crit">Flexibilidade e escala</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🔴</span> Limitado a 44h semanais</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> Absorve picos sem custo extra</div>
+
+        <!-- Row 5: Disponibilidade -->
+        <div class="compare-cell crit">Disponibilidade</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🟡</span> Apenas horário comercial</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> 24h, 7 dias, 365 dias/ano</div>
+
+        <!-- Row 6: Rescisões e férias -->
+        <div class="compare-cell crit">Rescisões e férias</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🔴</span> Passivos rescisórios</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> Cancelamento a qualquer momento</div>
+
+        <!-- Row 7: Auditoria financeira -->
+        <div class="compare-cell crit">Auditoria financeira</div>
+        <div class="compare-cell clt"><span class="cmp-icon">🔴</span> Parcial, em planilhas — dados descentralizados</div>
+        <div class="compare-cell hub"><span class="cmp-icon">🟢</span> Agendados vs. faturados automatizado</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 07 · EXPANSÃO (NOVIDADE v3) ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">🧩</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Crescimento Sob Demanda</div>
+        <div class="sec-title">Expansão de Convênios</div>
+      </div>
+      <div class="sec-num">07</div>
+    </div>
+
+    <div class="expansion-banner">
+      <h3>Sua operação pode ir além de IPASGO e Unimed</h3>
+      <p>
+        O HUB é uma plataforma <strong>modular e multi-convênio</strong>. Conforme o interesse da clínica, novos convênios
+        são incorporados ao mesmo modelo variável — com AMIL e SulAmérica já em fase de implantação e demais operadores
+        disponíveis mediante análise prévia individual de viabilidade técnica.
+      </p>
+    </div>
+
+    <div class="card">
+      <p class="lead">Status dos convênios para expansão, conforme o interesse da clínica:</p>
+
+      <div class="expand-grid">
+        <!-- AMIL -->
+        <div class="expand-card teal">
+          <div class="expand-logo">AMIL</div>
+          <span class="expand-status progress">🔧 Em implantação</span>
+          <div class="expand-desc">
+            Conector em construção. Fluxos previstos para o portal Amil seguirão o mesmo padrão dos convênios já em operação.
+          </div>
+          <ul class="expand-feats in-progress">
+            <li>Autorização de guias</li>
+            <li>Execução de sessões</li>
+            <li>Confirmação de token</li>
+            <li>Envio de faturamento</li>
+          </ul>
+        </div>
+
+        <!-- SULAMÉRICA -->
+        <div class="expand-card indigo">
+          <div class="expand-logo">SulAmérica</div>
+          <span class="expand-status progress">🔧 Em implantação</span>
+          <div class="expand-desc">
+            Conector em construção. Os fluxos previstos para o portal SulAmérica seguirão o mesmo padrão dos convênios já em operação.
+          </div>
+          <ul class="expand-feats in-progress">
+            <li>Autorização de guias</li>
+            <li>Execução de sessões</li>
+            <li>Envio de faturamento</li>
+          </ul>
+        </div>
+
+        <!-- PORTFÓLIO ADICIONAL -->
+        <div class="expand-card slate">
+          <div class="expand-logo">+ Portfólio</div>
+          <div class="expand-tag">Demais convênios</div>
+          <span class="expand-status built">🔎 Possíveis — mediante análise</span>
+          <div class="expand-desc">
+            Demais convênios poderão ser implantados conforme o interesse da clínica, mediante análise prévia
+            e individual de viabilidade técnica dos fluxos de cada operador.
+          </div>
+          <ul class="expand-feats">
+            <li>Porto Seguro</li>
+            <li>GEAP</li>
+            <li>Dentre outros, mediante análise prévia</li>
+            <li>Avaliação individual de cada operador</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="expansion-note">
+        <div class="ic">🚀</div>
+        <div>
+          <p>
+            <strong>Como funciona a expansão de convênios:</strong>
+            <strong>1)</strong> formalização do interesse pela clínica;
+            <strong>2)</strong> análise individual dos fluxos do operador;
+            <strong>3)</strong> emissão de relatório de viabilidade técnica;
+            <strong>4)</strong> definição de prazos de implantação; e
+            <strong>5)</strong> levantamento dos requisitos de implantação (credenciais, acessos e particularidades do portal).
+            A incorporação de novos convênios não exige recontratação de equipe e mantém o modelo variável por atendimento.
+          </p>
+        </div>
+      </div>
+
+      <!-- Roadmap visual -->
+      <div style="margin-top:22px;">
+        <div class="card-title" style="margin-bottom:12px;">Roteiro de Expansão Modular</div>
+        <div class="roadmap">
+          <div class="road-step">
+            <div class="road-step-ico">✅</div>
+            <div class="road-step-t">IPASGO + Unimed</div>
+            <div class="road-step-s">Go-live (sem. 6)</div>
+          </div>
+          <div class="road-step">
+            <div class="road-step-ico">🔧</div>
+            <div class="road-step-t">AMIL</div>
+            <div class="road-step-s">Em implantação</div>
+          </div>
+          <div class="road-step">
+            <div class="road-step-ico">🔧</div>
+            <div class="road-step-t">SulAmérica</div>
+            <div class="road-step-s">Em implantação</div>
+          </div>
+          <div class="road-step">
+            <div class="road-step-ico">🔎</div>
+            <div class="road-step-t">Demais convênios</div>
+            <div class="road-step-s">Mediante análise prévia</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 08 · IMPLANTAÇÃO ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">📋</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Execução</div>
+        <div class="sec-title">Cronograma de Implantação &amp; Go-Live</div>
+      </div>
+      <div class="sec-num">08</div>
+    </div>
+
+    <div class="card">
+      <div class="timeline">
+        <div class="tl-item">
+          <div class="tl-phase">Semana 1 — Kick-off Técnico &amp; Integração ABA</div>
+          <div class="tl-desc">Mapeamento de credenciais, levantamento de acessos, testes iniciais de segurança, <strong>levantamento de requisitos técnicos no Sistema ABA</strong> e <strong>ajustes pontuais dos fluxos do HUB para integração</strong>.</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-phase">Semanas 2 e 3 — Homologação IPASGO</div>
+          <div class="tl-desc">Ativação total: <strong>autorização de guias</strong>, execução de sessões, impressão de guias, confirmação no Sistema ABA, consultas clínicas, monitoramento de autorizações, protocolo SADT (Beta) e auditoria de agendados vs. faturados.</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-phase">Semanas 4 e 5 — Homologação Unimed</div>
+          <div class="tl-desc">Ativação total: execução de guias, impressão de fichas, PEI automático, agendamentos, consultas clínicas, protocolo SADT e conciliação de agendados vs. faturados.</div>
+        </div>
+        <div class="tl-item">
+          <div class="tl-phase">Semana 6 — Go-Live &amp; Operação Assistida</div>
+          <div class="tl-desc">Início oficial do processamento comercial sob demanda, com monitoramento assistido por 30 dias sem custo adicional.</div>
+        </div>
+      </div>
+
+      <div class="info-box green">
+        <span class="info-box-icon">💡</span>
+        <div>
+          A cobrança unitária inicia-se <strong>exclusivamente após o Go-Live (Semana 6)</strong>, garantindo transparência técnica e funcional antes do primeiro faturamento comercial.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 09 · TERMOS ===================== -->
+  <section>
+    <div class="sec-head">
+      <div class="sec-ico">📑</div>
+      <div class="sec-title-wrap">
+        <div class="sec-eyebrow">Condições</div>
+        <div class="sec-title">Termos Comerciais</div>
+      </div>
+      <div class="sec-num">09</div>
+    </div>
+
+    <div class="card">
+      <div class="modules-grid">
+        <div>
+          <div class="card-title">🔒 Confidencialidade</div>
+          <p style="font-size:14px; color:var(--ink-soft);">Documento restrito e confidencial, de uso exclusivo da clínica destinatária e limitado às negociações em curso. Todo o conteúdo é protegido por direito intelectual, vedada sua reprodução ou divulgação a terceiros.</p>
+        </div>
+        <div>
+          <div class="card-title">💳 Cobrança</div>
+          <p style="font-size:14px; color:var(--ink-soft);">Faturamento mensal cobrado exclusivamente a partir do go-live, sem custo adicional de suporte inicial ou setup.</p>
+        </div>
+        <div>
+          <div class="card-title">⚖️ Ajustes</div>
+          <p style="font-size:14px; color:var(--ink-soft);">Valores sujeitos a ajuste conforme volume real apurado mensalmente. Preço unitário (R$ 0,70) mantido em novos convênios ativados.</p>
+        </div>
+        <div>
+          <div class="card-title">🧩 Expansão</div>
+          <p style="font-size:14px; color:var(--ink-soft);">AMIL e SulAmérica em fase de implantação. Demais convênios mediante análise prévia individual de viabilidade, sem recontratação de equipe.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== FOOTER ===================== -->
+  <footer class="footer">
+    <div>
+      <div class="footer-brand"><span class="mk">⬡</span> Fyorgyn · HUB</div>
+      <div class="footer-meta">
+        Proposta Comercial v3 · Versão para Apresentação · Julho/2026<br>
+        Tributação de encargos baseada no Simples Nacional Anexo III (alíquota inicial PJ de 6%).
+      </div>
+    </div>
+    <div class="footer-cta">
+      Faturamento Inteligente · Gestão em Saúde de Alta Performance<br>
+      <strong>AMIL &amp; SulAmérica em implantação · demais convênios sob análise prévia</strong>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>
