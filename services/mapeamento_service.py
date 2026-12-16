@@ -82,8 +82,9 @@ def _upsert(db: Session, user_id: int, id_integrador: int, entidade: str, id_ext
         db.flush()
         return row
 
-    # Snapshot: só atualiza se vier valor novo (auditoria mantém o primeiro payload)
-    if nome_externo and not row.nome_externo:
+    # Snapshot: reflete o nome visto mais recentemente no portal (auditoria do
+    # payload original fica em payload_externo); NUNCA altera vínculo/metodo.
+    if nome_externo and row.nome_externo != nome_externo:
         row.nome_externo = nome_externo
     if payload_externo and not row.payload_externo:
         row.payload_externo = payload_externo
@@ -269,6 +270,10 @@ def resolver(db: Session, user_id: int, id_integrador: int, entidade: str, id_ex
         IntegracaoMapeamento.status == "ativo",
     ).first()
     if row:
+        # snapshot do nome sempre fresco (QA-04) — nunca altera vínculo/metodo
+        if nome_externo and row.nome_externo != nome_externo:
+            row.nome_externo = nome_externo
+            db.commit()
         return row
 
     match, conflito = _auto_match(db, user_id, entidade, id_ext, nome_externo, contexto or {})

@@ -4,7 +4,7 @@
 |---|---|
 | **Versão** | 1.1 |
 | **Data** | 2026-12-15 |
-| **Status** | **Proposto** — diretriz aprovada; Fase 1 detalhada em tasks (§8.2, ⏳ validação PO/QA); migrations locais primeiro (D11) |
+| **Status** | **Fase 1 implementada (DEV-01..09 ✅) e QA local 7/7 PASS (2026-12-16)** — migrations aplicadas no LOCAL; produção pendente de autorização expressa do PO (D11 etapa 7, runner `apply_migration_f1_mapeamento_prod.py` pronto) |
 
 **Revisões**
 
@@ -12,6 +12,7 @@
 |---|---|---|
 | 1 | 2026-12-15 | Versão inicial (D1–D9, modelo de dados, pipeline, roadmap) |
 | 2 | 2026-12-15 | **v1.1** — semântica dos schemas worker/public e "integrador tipo agendamento ≠ convenio" (§2.6, D10); política de migrations local-first com produção só após autorização expressa (D11); escala corrigida (6–10 integradores tipo agendamento + o próprio; tipo convenio ilimitado); tasks DEV/QA da Fase 1 no padrão do projeto (§8.1–§8.5) |
+| 3 | 2026-12-16 | Fase 1 executada: DEV-01..09 ✅; QA-01..06 e QA-08 PASS no local (`scripts/qa_f1_mapeamento.py` 7/7); QA-07 validado (gate dry-run local SKIP / produção PENDENTE, read-only); ajuste de snapshot QA-04 (`nome_externo` reflete a última visão do portal) |
 | **Escopo** | Estratégia e modelo de dados do de-para entre entidades de sistemas de agendamento externos (Evoluir, ABA CLMF e futuros) e as entidades canônicas do HUB, por tenant. Inclui comportamento por tenant e o posicionamento do sistema próprio futuro. |
 | **Relacionados** | `docs/plano_integradores_agendamento.md` (estratégia de integradores e espaços de ID), `docs/plano_de_implantacao_arquitetura.md` (isolamento/RLS/segurança), `fluxos.md`, `docs/vinculacao_guias_agendamentos.md`, `docs/api_integration_guide.md` |
 
@@ -443,39 +444,39 @@ Catálogo Evoluir (`importar_catalogo`), domínio agendamentos Evoluir via servi
 
 > **Padrões obrigatórios em todas as tasks:** Pydantic schemas no topo do arquivo de rota; `HTTPException` com `detail` em PT-BR; todo filtro de dados usa `get_effective_user_id`; migrations idempotentes numeradas com banner e registro em `migrations_log` seguindo o fluxo D11 (LOCAL primeiro → gate PO/QA → produção só com `--apply` autorizado); `models.py` atualizado junto do DDL; UI escura Tailwind conforme `GestaoIntegradores.jsx`; `CHANGELOG.md` atualizado na entrega.
 
-**DEV-01 — Migration `0131_integracao_mapeamentos.sql`** · *Backend · 0,5d* · ⏳
+**DEV-01 — Migration `0131_integracao_mapeamentos.sql`** · *Backend · 0,5d* · ✅
 - Arquivos: `backend/migrations/0131_integracao_mapeamentos.sql` (DDL §4.1 + índices + `pg_trgm` + seeds §4.3 + `COMMENT ON`).
 - **Critérios de aceite:** aplicada no LOCAL conforme D11 etapas 1–3 (guard localhost, `migrations_log` registrado); `diff_schema_local_prod.py` sem divergência nova; seeds reproduzem a paridade KNOWN_IDS (`guias_sync_service.py:2488-2495`) e unidades existentes; re-run sem efeito (idempotente).
 
-**DEV-02 — Migration `0133_user_integradores_config.sql` + ORM** · *Backend · 0,5d* · ⏳
+**DEV-02 — Migration `0133_user_integradores_config.sql` + ORM** · *Backend · 0,5d* · ✅
 - Arquivos: `backend/migrations/0133_user_integradores_config.sql`; `backend/models.py` (novo modelo `IntegracaoMapeamento`; coluna `config JSONB` em `UserIntegrador`).
 - **Critérios de aceite:** ORM consulta a tabela nova; `config` default `'{}'`; teste de roundtrip JSONB (ler/escrever chaves §D6).
 
-**DEV-03 — `services/normalizacao.py` (dedupe)** · *Backend · 0,5d* · ⏳
+**DEV-03 — `services/normalizacao.py` (dedupe)** · *Backend · 0,5d* · ✅
 - Arquivos: novo `backend/services/normalizacao.py::normalizar_texto`; remoção das cópias locais em `guias_sync_service.py:2484-2486,2563-2566` e uso em `routes/jobs.py:1318`, `amil_faturamento_service.py`.
 - **Critérios de aceite:** `pytest` verde; saída idêntica às funções substituídas (mesmos casos de teste de normalização).
 
-**DEV-04 — `services/mapeamento_service.py`** · *Backend · 2d* · ⏳
+**DEV-04 — `services/mapeamento_service.py`** · *Backend · 2d* · ✅
 - Arquivos: novo serviço com `resolver/vincular/criar_e_vincular/listar_pendentes/sugestoes/reconciliar` (contrato §5.1; regras §5.3/§5.4/§5.5).
 - **Critérios de aceite:** auto-bind só determinístico **e único** (2+ candidatos → `conflito`); binding `manual` imutável para auto; pendentes nunca travam o sync; testes unitários por entidade cobrindo match único, conflito e reconciliação.
 
-**DEV-05 — `routes/mapeamentos.py` (admin) + registro** · *Backend · 1d* · ⏳
+**DEV-05 — `routes/mapeamentos.py` (admin) + registro** · *Backend · 1d* · ✅
 - Arquivos: novo `backend/routes/mapeamentos.py` (padrão `routes/crons.py`: prefix `/mapeamentos`, `_require_admin`, schemas no topo); registro em `backend/main.py` (bloco de includes, ~linha 310).
 - **Critérios de aceite:** endpoints GET pendentes/sugestões, POST vincular, POST criar-e-vincular, POST reconciliar; 403 sem admin; gestor vê apenas seus tenants (`get_effective_user_id`); contratos documentados no `CHANGELOG`.
 
-**DEV-06 — UI `GestaoMapeamentos.jsx`** · *Frontend · 2d* · ⏳
+**DEV-06 — UI `GestaoMapeamentos.jsx`** · *Frontend · 2d* · ✅
 - Arquivos: novo `frontend/src/pages/GestaoMapeamentos.jsx` (padrão `GestaoIntegradores.jsx`: hooks, `Promise.all`, classes Tailwind escuras); `frontend/src/App.jsx` (import + `<Route path="/gestao-mapeamentos">` com `<AdminRoute>`); `frontend/src/components/Sidebar.jsx` (lista `administracao` + `<Link>`).
 - **Critérios de aceite:** fila agrupada por entidade com badge de sugestão (similaridade); ações vincular/criar-e-vincular/ignorar, individuais e em lote; contador de pendentes por integrador; estados loading/erro/sucesso.
 
-**DEV-07 — OP `importar_catalogo` no scraper 101 (CLMF)** · *Local_worker · 2d* · ⏳
+**DEV-07 — OP `importar_catalogo` no scraper 101 (CLMF)** · *Local_worker · 2d* · ✅
 - Arquivos: novo `Local_worker/Worker/101-aba_clmf/op/op_catalogo.py` (AJAX do portal, padrão `op1_importar_agendamentos.py`); registro da rotina no catálogo `worker.integrador_operacoes` (seed idempotente) + `Local_worker/Worker/factory.py`.
 - **Critérios de aceite:** importa unidades/áreas/convênios/procedimentos/profissionais do portal e entrega ao hub, que cria pendentes; idempotente por `(id_externo)`; sem hardcoded de unidades (a lista vem do hub).
 
-**DEV-08 — Consumo CLMF via mapeamento (`_sync_aba_clmf_op1/op2`)** · *Backend · 2d* · ⏳
+**DEV-08 — Consumo CLMF via mapeamento (`_sync_aba_clmf_op1/op2`)** · *Backend · 2d* · ✅
 - Arquivos: `backend/services/guias_sync_service.py` — substituir `resolve_conv_fast`/unidades placeholder por `mapeamento_service`; filtro `{1,3,5}` (:2644) → `user_integradores.config.unidades_permitidas` (recebida via `job.params`); placeholder tolerante (§5.4).
 - **Critérios de aceite:** QA-01 (paridade KNOWN_IDS); entidades desconhecidas geram pendente + placeholder (QA-02); **nenhum** convênio/unidade criado silenciosamente; `reconciliar()` reprocessa placeholders (QA-04).
 
-**DEV-09 — Cron respeita config por tenant** · *Backend · 0,5d* · ⏳
+**DEV-09 — Cron respeita config por tenant** · *Backend · 0,5d* · ✅
 - Arquivos: `backend/services/cron_service.py` (respeitar `auto_criar_jobs`/`cron_habilitado` de `user_integradores.config`).
 - **Critérios de aceite:** QA-05 — tenant com config desligado não gera jobs; demais tenants seguem o cron do integrador.
 
@@ -491,6 +492,8 @@ Catálogo Evoluir (`importar_catalogo`), domínio agendamentos Evoluir via servi
 | QA-06 | `unidades_permitidas` | config com `["1","5"]` | agendamentos da unidade 3 ignorados; sem dependência do `{1,3,5}` hardcoded |
 | QA-07 | Gate de migrations | aplicar `0131` com `ENV_FILE=.env_local`; rodar runner prod sem `--apply` | local aplicado e registrado; runner prod em dry-run **não grava** nada |
 | QA-08 | Isolamento multi-tenant | 2 tenants com o mesmo `id_externo` CLMF | bindings independentes por tenant; nenhuma filtragem cruzada de dados |
+
+> **Execução (2026-12-15/16, LOCAL):** QA-01..06 e QA-08 = **7/7 PASS** (`ENV_FILE=.env_local python scripts/qa_f1_mapeamento.py`, com guard localhost e fixtures temporários); QA-07 = gate `scripts/apply_migration_f1_mapeamento_prod.py` validado — dry-run local (0131/0133 já aplicadas → SKIP) e dry-run produção **read-only** (ambas PENDENTES, nada gravado). **Produção aguarda autorização expressa do PO (D11 etapa 7).** Ajuste decorrente do QA-04: `nome_externo` agora reflete a última visão do portal (vínculo/metodo intocados).
 
 ### 8.4 DAG de execução — Fase 1
 
