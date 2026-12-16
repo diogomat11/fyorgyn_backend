@@ -2730,6 +2730,7 @@ def _sync_aba_clmf_op1(db: Session, job, agendamentos_data: list, synced_counts:
 
         ag_dicts_to_upsert.append({
             "id_agendamento": int(id_ag),
+            "id_integrador": 101,  # D8: origem CLMF (espaço W)
             "id_paciente": str(id_paciente),
             "id_unidade": int(id_unidade),
             "id_carteirinha": id_carteirinha,

@@ -4,6 +4,12 @@
 
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
+## [2026-12-16] — Fase 3 (passo 1): desacoplamento integrador↔convenio (D10) e identidade composta de agendamentos (D8) — aplicado no LOCAL
+
+- **`0135_relax_integrador_convenio.sql`** (local, `migrations_log` 143): `public.integradores.id_convenio` e `public.integrador_operacoes.id_convenio` agora **nullable** — o vínculo convenio↔integrador é obrigatório só para `tipo_operacao='convenio'` (D10); placeholders 0073b/0084b intactos; `worker.jobs.id_convenio` segue NOT NULL nesta etapa. Papéis dos schemas definidos pelo PO registrados no plano (worker = cadastro dos integradores; public = relações tenant↔integrador e convenio↔integrador).
+- **`0138_agendamentos_surrogate.sql`** (local): fim do terreno da PK global — `agendamentos.id` (surrogate BIGSERIAL do HUB) + `agendamentos.id_integrador` (backfill **20.728/20.728** linhas = 101/CLMF; Evoluir setará o próprio na onda 2) + **unique composto guard** `(COALESCE(user_id,0), id_integrador, id_agendamento)` (colisão passa a falhar explícita em vez de sobrescrever silenciosamente). ORM + op1 gravam `id_integrador=101`. Troca final da PK (consumers no surrogate) fica para o passo final de D8.
+- **Regressão**: QA-F1 **7/7 PASS** (QA-02 já exercita o INSERT do op1 com a coluna nova). **Produção intocada** — gate acumulado: 0131/0133/0136/0137/0135/0138.
+
 ## [2026-12-16] — Fase 2 (Evoluir onda 2): de-para do catálogo Evoluir + fim do hardcode user_id=14 — aplicado no LOCAL
 
 ### Backend

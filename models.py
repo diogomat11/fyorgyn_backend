@@ -636,6 +636,8 @@ class Agendamento(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
     id_agendamento = Column(Integer, primary_key=True, index=True)
+    id_integrador = Column(Integer, index=True)  # D8: origem (espaço W); backfill 101 = CLMF
+    id = Column(BigInteger)  # D8: surrogate do HUB (PK continua id_agendamento até consolidar)
     id_paciente = Column(Text)
     id_unidade = Column(Integer)
     id_carteirinha = Column(Integer)

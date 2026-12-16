@@ -14,6 +14,7 @@
 | 2 | 2026-12-15 | **v1.1** — semântica dos schemas worker/public e "integrador tipo agendamento ≠ convenio" (§2.6, D10); política de migrations local-first com produção só após autorização expressa (D11); escala corrigida (6–10 integradores tipo agendamento + o próprio; tipo convenio ilimitado); tasks DEV/QA da Fase 1 no padrão do projeto (§8.1–§8.5) |
 | 3 | 2026-12-16 | Fase 1 executada: DEV-01..09 ✅; QA-01..06 e QA-08 PASS no local (`scripts/qa_f1_mapeamento.py` 7/7); QA-07 validado (gate dry-run local SKIP / produção PENDENTE, read-only); ajuste de snapshot QA-04 (`nome_externo` reflete a última visão do portal) |
 | 4 | 2026-12-16 | **Fase 2 (parcial)**: DEV-12 ✅ (`0136` procedimentos.user_id, local), DEV-13 ✅ (fim do user_id=14/UF=GO), DEV-10 ✅ (catálogo Evoluir: `0137` + op worker + strategy + consumer, smoke local verde). **DEV-11 bloqueado** — portal Evoluir não expõe endpoints de agenda (sondagem /api/* no backlog E1). Regressão QA-F1 7/7 PASS. Produção intocada |
+| 5 | 2026-12-16 | **Fase 3 (passo 1)**: D10 `0135` aplicada no local — vínculo convenio↔integrador opcional (`public.integradores`/`integrador_operacoes.id_convenio` nullable; papéis dos schemas definidos pelo PO registrados); D8 passo 1 `0138` no local — `agendamentos.id` surrogate + `id_integrador` (backfill 101 em 20.728 linhas) + unique composto guard; op1 grava `id_integrador=101`. Regressão QA-F1 7/7 PASS. Pendentes da Fase 3: troca final de PK (D8), jobs.id_convenio nullable (D10 médio prazo), HMAC webhooks. Produção intocada |
 | **Escopo** | Estratégia e modelo de dados do de-para entre entidades de sistemas de agendamento externos (Evoluir, ABA CLMF e futuros) e as entidades canônicas do HUB, por tenant. Inclui comportamento por tenant e o posicionamento do sistema próprio futuro. |
 | **Relacionados** | `docs/plano_integradores_agendamento.md` (estratégia de integradores e espaços de ID), `docs/plano_de_implantacao_arquitetura.md` (isolamento/RLS/segurança), `fluxos.md`, `docs/vinculacao_guias_agendamentos.md`, `docs/api_integration_guide.md` |
 
@@ -210,6 +211,12 @@ Chaves sugeridas (sem contrato fechado):
 - Duplo espaço P/W de integradores → manter a convenção `0102`/`0103` em toda nova tabela.
 
 ### D10 — Desacoplamento integrador↔convenio (dívida formalizada) ⏳
+
+**Papéis dos schemas (definição do PO, 2026-12-16):**
+- **`worker`** = **cadastro dos integradores** (`worker.integradores`, espaço W — sem `id_convenio`, já correto);
+- **`public`** = as **relações**: `user_integradores` liga tenant (`user_id`) ↔ integrador tipo **agendamento**; e o vínculo **convenio ↔ integrador tipo convenio** (`convenios.id_integrador` + espelho admin `public.integradores`).
+
+O relax do D10 atua apenas na **relação de convenio** no public — nunca cria/remove cadastro no worker.
 
 **Semântica correta:** integradores tipo `'convenio'` representam operadoras/portais de convênio — o vínculo com `convenios` é essencial neles. Integradores tipo `'agendamento'` são sistemas de agendamento e **não são convenios** (§2.6): não devem exigir convênio de fachada.
 
