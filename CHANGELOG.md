@@ -4,6 +4,19 @@
 
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
+## [2026-12-15] — Centralização de docs no repo backend + snapshot `feat/padronizacao-tiss` dos 4 repos + Plano estratégico de mapeamento v1.1
+
+### Documentação
+- **Docs agora são versionados no repo `backend`**: `CHANGELOG.md`, `DEPLOY.md`, `fluxos.md` e `docs/` (planos, runbooks, `padronizacao_TISS/`) movidos do root do workspace para o repo — antes não estavam em nenhum versionamento. Nota de convenção de caminhos adicionada ao topo dos 3 docs raiz.
+- **Higiene de segredos nos docs**: literais de secrets citados na auditoria de `docs/plano_de_implantacao_arquitetura.md` (senha postgres, GEMINI/FERNET/JWT/BPO/API_TOKEN) e senha default do banco local (`docs/padronizacao_TISS/ambiente_local.md`) substituídos por `<REDACTED>`/placeholders.
+- **`docs/plano_estrategia_mapeamento_integracoes.md` v1.1** (`Revisão 2`): semântica oficial dos schemas worker/public e "integrador tipo agendamento ≠ convenio" (§2.6, D10); **D11 — política de migrations local-first** (`ENV_FILE=.env_local`, Docker 127.0.0.1:5433, guard localhost de `apply_all_migrations.py`) com produção **somente após autorização expressa do PO** (runner padrão `apply_migration_e9_tiss_prod.py`, dry-run default / `--apply`); escala corrigida (6–10 integradores tipo agendamento + o próprio; tipo convenio ilimitado); tasks DEV-01..09 (Fase 1) e QA-01..08 no padrão do projeto, com DAG, DoD e escopo backend/frontend/Local_worker.
+
+### Snapshot das branches `feat/padronizacao-tiss` (4 repos, commit + push)
+- **backend**: pipeline TISS (rotas `tiss.py`/`execucoes.py`, `xml_tiss_service`, validações pré-faturamento, solicitações externas), migrations `0124`–`0130` + snapshots âncora (`0043`/`0073b`/`0077b`/`0084b`/`0100b`), ajustes de guias/carteirinhas/convenios/recurso_glosa e testes E7/E8.
+- **frontend**: UI Autorizações/Execuções TISS (`AutorizacaoItens.jsx`, `Execucoes.jsx`, `TissChecklistPanel.jsx`, `AutorizacaoDetalheModal.jsx`, serviço `tiss.js`), ajustes BaseGuias/Sidebar/Carteirinhas/Lotes/RecursoGlosa.
+- **Local_worker**: captcha solver IPASGO, melhorias op17/anexos/op0, settings bradesco/amil/caesan, `run_gui_local.bat`; **higiene: `.env` e `BaseGuias_backend.env` deixaram de ser trackeados** (já estavam no histórico — rotação recomendada).
+- **backend_worker**: `ENV_FILE` no `database.py`, gitignore (`.env_local`, `graphify-out/`), `run_backend_worker_local.bat`; **higiene: `clmf_hub_unimed-backend.env` deixou de ser trackeado no frontend**.
+
 ## [2026-12-14] — Gate E9: Migrations TISS, Saneamento Cronológico, Backfill IPASGO e `VALIDATE CONSTRAINT` aplicados em Produção
 
 ### Aplicado em Produção (`ourddwzetcbdjnbvamgj`)

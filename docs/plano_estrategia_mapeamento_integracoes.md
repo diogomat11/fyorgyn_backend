@@ -2,9 +2,16 @@
 
 | | |
 |---|---|
-| **Versão** | 1.0 |
+| **Versão** | 1.1 |
 | **Data** | 2026-12-15 |
-| **Status** | **Proposto** — diretriz aprovada; implementação planejada nas Fases 1–4 (§8) |
+| **Status** | **Proposto** — diretriz aprovada; Fase 1 detalhada em tasks (§8.2, ⏳ validação PO/QA); migrations locais primeiro (D11) |
+
+**Revisões**
+
+| Revisão | Data | Mudanças |
+|---|---|---|
+| 1 | 2026-12-15 | Versão inicial (D1–D9, modelo de dados, pipeline, roadmap) |
+| 2 | 2026-12-15 | **v1.1** — semântica dos schemas worker/public e "integrador tipo agendamento ≠ convenio" (§2.6, D10); política de migrations local-first com produção só após autorização expressa (D11); escala corrigida (6–10 integradores tipo agendamento + o próprio; tipo convenio ilimitado); tasks DEV/QA da Fase 1 no padrão do projeto (§8.1–§8.5) |
 | **Escopo** | Estratégia e modelo de dados do de-para entre entidades de sistemas de agendamento externos (Evoluir, ABA CLMF e futuros) e as entidades canônicas do HUB, por tenant. Inclui comportamento por tenant e o posicionamento do sistema próprio futuro. |
 | **Relacionados** | `docs/plano_integradores_agendamento.md` (estratégia de integradores e espaços de ID), `docs/plano_de_implantacao_arquitetura.md` (isolamento/RLS/segurança), `fluxos.md`, `docs/vinculacao_guias_agendamentos.md`, `docs/api_integration_guide.md` |
 
@@ -12,7 +19,9 @@
 
 ## 1. Contexto e problema
 
-A HUB é uma plataforma **multi-tenant** que integra sistemas de agendamento de terceiros (Evoluir, ABA CLMF hoje; meta de 6–10 no futuro) para automatizar agendamentos, guias (TISS), carteirinhas e faturamento. Cada sistema externo mantém **seus próprios IDs e nomes** para unidades, áreas, convênios, procedimentos e profissionais. Ao ativar uma integração para um tenant, o HUB precisa relacionar cada entidade externa à entidade canônica do tenant — mas os nomes/IDs **não são padronizados** entre sistemas:
+A HUB é uma plataforma **multi-tenant** que integra sistemas de agendamento de terceiros (Evoluir, ABA CLMF hoje) para automatizar agendamentos, guias (TISS), carteirinhas e faturamento.
+
+**Meta de escala:** **6 a 10 integradores tipo "agendamento"** (sistemas de terceiros) **+ o sistema próprio** (quantidade variável conforme demanda). Para **integradores tipo "convenio" não há limite** — novos portais serão implantados conforme surgirem (D1). O sistema próprio futuro substituiria parte do uso de terceiros, mas os integradores de terceiros permanecem suportados indefinidamente (D7). Cada sistema externo mantém **seus próprios IDs e nomes** para unidades, áreas, convênios, procedimentos e profissionais. Ao ativar uma integração para um tenant, o HUB precisa relacionar cada entidade externa à entidade canônica do tenant — mas os nomes/IDs **não são padronizados** entre sistemas:
 
 - "UNIMED GOIANIA" vs "Unimed Goiânia" vs "Unimed Goiânia Guia"
 - "SULAMERICA" vs "Sulamérica" vs "Sul america"
@@ -99,6 +108,21 @@ Matching auxiliar (fora do escopo do de-para, mas correlato): guia↔agendamento
 | Escala para 6–10 integradores | ⚠️ infra de OPs/crons escala; entidades não |
 | Sistema próprio futuro | ❌ sem modelo definido |
 
+### 2.6 Semântica dos schemas — definição oficial (PO, 2026-12-15)
+
+| Schema | Papel | Conteúdo |
+|---|---|---|
+| `worker` | **Canal de execução** — o que o Local_worker consulta para receber jobs | `worker.jobs` (fila), `worker.integradores` (registro canônico dos integradores, espaço W), `worker.integrador_operacoes` (catálogo executável de OPs: `rotina` ↔ `operacao_canonica`, `params_schema`), workers/heartbeat/prioridades |
+| `public` | **Domínio/cadastros do HUB** | `convenios` (operadoras) e o vínculo **"qual integrador o convenio utiliza"** (`convenios.id_integrador`; espelho admin `public.integradores`), usuários/tenants, agendamentos, guias, carteirinhas e (proposto) `integracao_mapeamentos` |
+
+**Integrador tipo agendamento NÃO é convenio.** São entidades distintas por definição de produto. O acoplamento atual é **histórico**, não intencional:
+
+- A tabela do worker era `worker.convenios` (renomeada para `worker.integradores` na migration `0086`) — por isso os IDs do espaço W se alinham a IDs de convênios canônicos (`0102`).
+- `public.integradores.id_convenio` é NOT NULL + UNIQUE (`models.py:1092`) — força cada integrador de agendamento a ter um "convênio de fachada" (`0073b_worker_convenio_aba_clmf.sql` criou o par do CLMF; Evoluir idem, `0084b_anchor_convenio_evoluir.sql`).
+- `base.py:_id_convenio_canonico()` (`integrador_strategy/base.py:48-59`) exige o vínculo para criar o job — `worker.jobs.id_convenio` é obrigatório.
+
+O desacoplamento é formalizado na decisão **D10**.
+
 ---
 
 ## 3. Decisões arquiteturais
@@ -119,7 +143,7 @@ Matching auxiliar (fora do escopo do de-para, mas correlato): guia↔agendamento
 
 **Justificativa (vs tabelas por entidade):** um único serviço de resolução, uma única fila de revisão, uma única UI, uma única auditoria; entidades e integradores novos não exigem DDL novo. Integridade do `id_canonico` (polimórfico, sem FK físico) é validada na aplicação — padrão já usado na casa (`permissoes` JSONB, `operacoes_habilitadas`, `codigo_amil_por_cbo`). Mitigação da ausência de FK físico em §5.5 e §9.
 
-**Espaço de ID do integrador:** usar o **mesmo espaço do `user_integradores`** — FK `public.integradores.id_integrador` (alinhado ao espaço W desde `0102`/`0103`), mesmo padrão de `UserIntegrador` (`models.py:1123-1135`).
+**Espaço de ID do integrador:** usar o **mesmo espaço do `user_integradores`** — FK `public.integradores.id_integrador` (alinhado ao espaço W desde `0102`/`0103`), mesmo padrão de `UserIntegrador` (`models.py:1123-1135`). O de-para **não depende** do vínculo integrador↔convenio (dívida histórica — §2.6/D10): integradores tipo 'agendamento' são referenciados diretamente pelo seu id.
 
 ### D3 — Convênios globais + vínculos por tenant ✅ (aprovada)
 
@@ -182,6 +206,37 @@ Chaves sugeridas (sem contrato fechado):
 - Webhook sem auth / credenciais em params → HMAC + secrets vault (`docs/plano_de_implantacao_arquitetura.md`).
 - RLS real → já é o alvo do plano de implantação; a tabela nova já nasce compatível (`user_id` NOT NULL, §4.5).
 - Duplo espaço P/W de integradores → manter a convenção `0102`/`0103` em toda nova tabela.
+
+### D10 — Desacoplamento integrador↔convenio (dívida formalizada) ⏳
+
+**Semântica correta:** integradores tipo `'convenio'` representam operadoras/portais de convênio — o vínculo com `convenios` é essencial neles. Integradores tipo `'agendamento'` são sistemas de agendamento e **não são convenios** (§2.6): não devem exigir convênio de fachada.
+
+**Plano:**
+
+1. **Fase 1 (pragmático):** manter os placeholders existentes (`0073b` CLMF, `0084b` Evoluir); o de-para da Fase 1 não depende deles.
+2. **Fase 3:** migration `0135_relax_integrador_convenio.sql` — `ALTER TABLE public.integradores ALTER COLUMN id_convenio DROP NOT NULL`, com validação na aplicação de que `tipo_operacao='convenio'` **sempre** tem vínculo (constraint funcional no serviço/admin) e `tipo_operacao='agendamento'` não exige; `base.py:_id_convenio_canonico` tolera NULL no domínio agendamento; a médio prazo `worker.jobs.id_convenio` vira nullable para rotinas de agendamento (ajuste em `base._criar_job`).
+3. Rollback documentado (padrão N3): re-add NOT NULL após verificar nenhum NULL residuais.
+
+### D11 — Política de migrations: local primeiro, produção só com autorização expressa ✅
+
+**Regras permanentes** (normas N2–N4 de `docs/padronizacao_TISS/plano_implantacao_TISS.md`):
+
+- **N2** — proibido `DROP TABLE/COLUMN` e `TRUNCATE` em migrations.
+- **N3** — migration versionada e **idempotente** (`IF NOT EXISTS` / `ON CONFLICT` / guards), rollback documentado; migration aplicada **nunca é editada**.
+- **N4** — aplicação **sempre** por script dedicado `apply_migration_*.py` com registro em `public.migrations_log`; nunca automática. **`backend/scripts/run_migrations.py` (runner full) é PROIBIDO contra produção** (histórico incompleto — 0085–0095 aplicadas manualmente no Supabase; `DEPLOY.md` §7).
+
+**Fluxo obrigatório para toda migration deste plano** (0131, 0133, 0135, 0136, …):
+
+| # | Etapa | Ferramenta/padrão |
+|---|---|---|
+| 1 | Escrever migration idempotente numerada com banner (objetivo/plano/dependências/rollback) | padrão `0103_catalogo_canonico_operacoes.sql` |
+| 2 | **Aplicar NO LOCAL primeiro** | `docker compose -f docker-compose.db-local.yml up -d` (127.0.0.1:5433) + `ENV_FILE=.env_local` + `python backend/scripts/local_db/apply_all_migrations.py` (guard nativo: aborta se `DATABASE_URL` não apontar para localhost) ou runner seletivo local |
+| 3 | Validar no local | `python backend/scripts/local_db/diff_schema_local_prod.py` (paridade), scripts QA, `pytest` |
+| 4 | **Gate PO + QA** — revisão do diff e dos critérios de aceite; PO autoriza ("libera produção") | tasks §8.2/§8.3 |
+| 5 | Snapshot pré-escrita de produção (schema + data + `migrations_log`) | padrão Gate E9 (`CHANGELOG` 2026-12-14) |
+| 6 | Runner de produção no padrão de gate | novo `backend/scripts/apply_migration_<gate>_prod.py` moldado em `apply_migration_e9_tiss_prod.py`: **dry-run read-only por default**, grava **só com `--apply`**, transação por arquivo, `statement_timeout`/`lock_timeout` |
+| 7 | **`--apply` em produção SOMENTE após autorização expressa do PO** (autorização registrada no `CHANGELOG`) | — |
+| 8 | Pós-verificação | contagem `migrations_log` + scripts `validate_*` + QA de fumaça |
 
 ---
 
@@ -359,32 +414,105 @@ Custo marginal de integrador novo após a fundação: **passos 1–4 + implement
 
 ## 8. Roadmap de implementação
 
-### Fase 1 — Fundação + piloto CLMF (sem tocar Evoluir)
-1. Migration `0131`: tabela `integracao_mapeamentos` + seeds KNOWN_IDS/unidades (§4.3).
-2. Migration `0133`: `user_integradores.config` (§4.2).
-3. `services/mapeamento_service.py` + `services/normalizacao.py` (dedupe).
-4. Endpoints admin (auth gestor/admin): listar pendentes, vincular, criar-e-vincular, sugestões, reconciliar.
-5. UI: painel de pendentes (dentro de `GestaoIntegradores.jsx` ou nova `GestaoMapeamentos.jsx`), precedent `carteirinha_codigo_benef_auditoria`.
-6. CLMF: OP `importar_catalogo` no scraper `101-aba_clmf` + `_sync_aba_clmf_op1/op2` via serviço + `unidades_permitidas` via config.
+### Fase 1 — Fundação + piloto CLMF (sem tocar Evoluir) · *tasks §8.2 · ⏳ validação PO/QA*
+Fundação do de-para (migrations 0131/0133, serviço, rotas admin, UI) + piloto CLMF (`importar_catalogo` + consumo via serviço). **Critério de aceite:** agendamentos CLMF chegam com entidades resolvidas via tabela; pendentes revisáveis na UI; zero auto-create silencioso; paridade com os KNOWN_IDS garantida pelos seeds (QA-01).
 
-**Critério de aceite:** agendamentos CLMF chegam com entidades resolvidas via tabela; pendentes revisáveis na UI; zero auto-create silencioso; comportamento atual dos KNOWN_IDS reproduzido pelos seeds (paridade de resultado).
+### Fase 2 — Evoluir onda 2 sobre a fundação · *tasks DEV-10..13 (resumidas; detalhadas no gate da fase)*
+Catálogo Evoluir (`importar_catalogo`), domínio agendamentos Evoluir via serviço, migration `0136` (`procedimentos.user_id` + backfill) e remoção do `user_id=14` hardcoded. **Critério de aceite:** tenant com CLMF **e** Evoluir ativos, sem colisão de IDs e com fila de revisão unificada (prova da tese do de-para genérico).
 
-### Fase 2 — Evoluir onda 2 sobre a fundação
-1. Catálogo Evoluir (`importar_catalogo`: unidades, profissionais, procedimentos/convênios conforme a API expõe).
-2. Domínio agendamentos Evoluir: `sincronizar_agendamentos` + consumo via serviço.
-3. Migration `0136`: `procedimentos.user_id` + bindings.
-4. Remover `user_id=14` hardcoded (derivar do job).
-
-**Critério de aceite:** tenant com CLMF **e** Evoluir ativos, sem colisão de IDs e com fila de revisão unificada (prova da tese do de-para genérico).
-
-### Fase 3 — Dívida técnica
+### Fase 3 — Dívida técnica · *tasks DEV-14..17 (resumidas; detalhadas no gate da fase)*
 1. `agendamentos`: surrogate `id` + unique `(user_id, id_integrador, id_agendamento)` (D8) — migrations com backfill e migração gradual dos consumers (inclusive `faturamento_lotes.agendamento_id`).
-2. HMAC nos webhooks + credenciais fora de `job.params` (com plano de implantação).
-3. RLS real para as tabelas de domínio (com plano de implantação).
+2. D10: migration `0135_relax_integrador_convenio.sql` (desacoplamento integrador↔convenio).
+3. HMAC nos webhooks + credenciais fora de `job.params` (com plano de implantação).
+4. RLS real para as tabelas de domínio (com plano de implantação).
 
-### Fase 4 — Integrador nativo (sistema próprio)
+### Fase 4 — Integrador nativo (sistema próprio) · *task DEV-18 (resumida; detalhada no gate)*
 1. Registro como integrador nativo (D7), strategy que escreve direto nas tabelas canônicas.
 2. Migração assistida tenant-por-tenant: `importar_catalogo` nativo gera pendentes que o operador vincula (reusa a MESMA fila) — a mudança de fornecedor se torna um exercício de mapeamento, não de projeto.
+
+### 8.1 Escopo por fase (backend × frontend × Local_worker)
+
+| Fase | Backend | Frontend | Local_worker |
+|---|---|---|---|
+| **1** | migrations `0131`/`0133`; `models.py` (ORM `IntegracaoMapeamento` + `UserIntegrador.config`); `services/normalizacao.py`; `services/mapeamento_service.py`; `routes/mapeamentos.py` + `main.py`; `guias_sync_service.py` (consumo CLMF via serviço); `cron_service.py` | `pages/GestaoMapeamentos.jsx` (novo); `App.jsx` (rota `AdminRoute`); `Sidebar.jsx` (menu Administração) | scraper `101-aba_clmf`: op `importar_catalogo` + `factory.py` |
+| **2** | consumo Evoluir via serviço; migration `0136`; remoção `user_id=14` | fila unificada já pronta (ajustes pontuais) | scraper `100-evoluir`: ops catálogo + agendamentos |
+| **3** | migrations `0135`/agendamentos-surrogate (D8/D10); HMAC webhook | ajustes pontuais | dispatcher/params (credenciais fora) |
+| **4** | integrador nativo próprio (D7) | — | — |
+
+### 8.2 TASKS DEV — Fase 1 (detalhadas)
+
+> **Padrões obrigatórios em todas as tasks:** Pydantic schemas no topo do arquivo de rota; `HTTPException` com `detail` em PT-BR; todo filtro de dados usa `get_effective_user_id`; migrations idempotentes numeradas com banner e registro em `migrations_log` seguindo o fluxo D11 (LOCAL primeiro → gate PO/QA → produção só com `--apply` autorizado); `models.py` atualizado junto do DDL; UI escura Tailwind conforme `GestaoIntegradores.jsx`; `CHANGELOG.md` atualizado na entrega.
+
+**DEV-01 — Migration `0131_integracao_mapeamentos.sql`** · *Backend · 0,5d* · ⏳
+- Arquivos: `backend/migrations/0131_integracao_mapeamentos.sql` (DDL §4.1 + índices + `pg_trgm` + seeds §4.3 + `COMMENT ON`).
+- **Critérios de aceite:** aplicada no LOCAL conforme D11 etapas 1–3 (guard localhost, `migrations_log` registrado); `diff_schema_local_prod.py` sem divergência nova; seeds reproduzem a paridade KNOWN_IDS (`guias_sync_service.py:2488-2495`) e unidades existentes; re-run sem efeito (idempotente).
+
+**DEV-02 — Migration `0133_user_integradores_config.sql` + ORM** · *Backend · 0,5d* · ⏳
+- Arquivos: `backend/migrations/0133_user_integradores_config.sql`; `backend/models.py` (novo modelo `IntegracaoMapeamento`; coluna `config JSONB` em `UserIntegrador`).
+- **Critérios de aceite:** ORM consulta a tabela nova; `config` default `'{}'`; teste de roundtrip JSONB (ler/escrever chaves §D6).
+
+**DEV-03 — `services/normalizacao.py` (dedupe)** · *Backend · 0,5d* · ⏳
+- Arquivos: novo `backend/services/normalizacao.py::normalizar_texto`; remoção das cópias locais em `guias_sync_service.py:2484-2486,2563-2566` e uso em `routes/jobs.py:1318`, `amil_faturamento_service.py`.
+- **Critérios de aceite:** `pytest` verde; saída idêntica às funções substituídas (mesmos casos de teste de normalização).
+
+**DEV-04 — `services/mapeamento_service.py`** · *Backend · 2d* · ⏳
+- Arquivos: novo serviço com `resolver/vincular/criar_e_vincular/listar_pendentes/sugestoes/reconciliar` (contrato §5.1; regras §5.3/§5.4/§5.5).
+- **Critérios de aceite:** auto-bind só determinístico **e único** (2+ candidatos → `conflito`); binding `manual` imutável para auto; pendentes nunca travam o sync; testes unitários por entidade cobrindo match único, conflito e reconciliação.
+
+**DEV-05 — `routes/mapeamentos.py` (admin) + registro** · *Backend · 1d* · ⏳
+- Arquivos: novo `backend/routes/mapeamentos.py` (padrão `routes/crons.py`: prefix `/mapeamentos`, `_require_admin`, schemas no topo); registro em `backend/main.py` (bloco de includes, ~linha 310).
+- **Critérios de aceite:** endpoints GET pendentes/sugestões, POST vincular, POST criar-e-vincular, POST reconciliar; 403 sem admin; gestor vê apenas seus tenants (`get_effective_user_id`); contratos documentados no `CHANGELOG`.
+
+**DEV-06 — UI `GestaoMapeamentos.jsx`** · *Frontend · 2d* · ⏳
+- Arquivos: novo `frontend/src/pages/GestaoMapeamentos.jsx` (padrão `GestaoIntegradores.jsx`: hooks, `Promise.all`, classes Tailwind escuras); `frontend/src/App.jsx` (import + `<Route path="/gestao-mapeamentos">` com `<AdminRoute>`); `frontend/src/components/Sidebar.jsx` (lista `administracao` + `<Link>`).
+- **Critérios de aceite:** fila agrupada por entidade com badge de sugestão (similaridade); ações vincular/criar-e-vincular/ignorar, individuais e em lote; contador de pendentes por integrador; estados loading/erro/sucesso.
+
+**DEV-07 — OP `importar_catalogo` no scraper 101 (CLMF)** · *Local_worker · 2d* · ⏳
+- Arquivos: novo `Local_worker/Worker/101-aba_clmf/op/op_catalogo.py` (AJAX do portal, padrão `op1_importar_agendamentos.py`); registro da rotina no catálogo `worker.integrador_operacoes` (seed idempotente) + `Local_worker/Worker/factory.py`.
+- **Critérios de aceite:** importa unidades/áreas/convênios/procedimentos/profissionais do portal e entrega ao hub, que cria pendentes; idempotente por `(id_externo)`; sem hardcoded de unidades (a lista vem do hub).
+
+**DEV-08 — Consumo CLMF via mapeamento (`_sync_aba_clmf_op1/op2`)** · *Backend · 2d* · ⏳
+- Arquivos: `backend/services/guias_sync_service.py` — substituir `resolve_conv_fast`/unidades placeholder por `mapeamento_service`; filtro `{1,3,5}` (:2644) → `user_integradores.config.unidades_permitidas` (recebida via `job.params`); placeholder tolerante (§5.4).
+- **Critérios de aceite:** QA-01 (paridade KNOWN_IDS); entidades desconhecidas geram pendente + placeholder (QA-02); **nenhum** convênio/unidade criado silenciosamente; `reconciliar()` reprocessa placeholders (QA-04).
+
+**DEV-09 — Cron respeita config por tenant** · *Backend · 0,5d* · ⏳
+- Arquivos: `backend/services/cron_service.py` (respeitar `auto_criar_jobs`/`cron_habilitado` de `user_integradores.config`).
+- **Critérios de aceite:** QA-05 — tenant com config desligado não gera jobs; demais tenants seguem o cron do integrador.
+
+### 8.3 TASKS QA — Fase 1
+
+| ID | Cenário | Pré-condição | Resultado esperado |
+|----|---------|--------------|--------------------|
+| QA-01 | Paridade KNOWN_IDS | seeds `0131` aplicados no local; sync CLMF op1 com convênios {3,6,8,9,21,31} | mesmos `id_convenio` do resolver legado; nenhum pendente criado para eles |
+| QA-02 | Convênio desconhecido | CLMF envia convênio fora do de-para | agendamento salvo com placeholder + pendente na fila; **nenhum** convênio novo criado |
+| QA-03 | Auto-bind único vs conflito | dois convênios com nome normalizado idêntico | `status='conflito'` (nada auto-vinculado); sugestões visíveis na UI |
+| QA-04 | Binding manual soberano | binding manual ativo; portal muda o nome da entidade | vínculo preservado; novo nome vira snapshot (`nome_externo` atualizado, `metodo` permanece `manual`) |
+| QA-05 | Config por tenant (cron/jobs) | `auto_criar_jobs=false` / `cron_habilitado=false` no tenant | OPs manuais funcionam; cron não cria job para esse tenant |
+| QA-06 | `unidades_permitidas` | config com `["1","5"]` | agendamentos da unidade 3 ignorados; sem dependência do `{1,3,5}` hardcoded |
+| QA-07 | Gate de migrations | aplicar `0131` com `ENV_FILE=.env_local`; rodar runner prod sem `--apply` | local aplicado e registrado; runner prod em dry-run **não grava** nada |
+| QA-08 | Isolamento multi-tenant | 2 tenants com o mesmo `id_externo` CLMF | bindings independentes por tenant; nenhuma filtragem cruzada de dados |
+
+### 8.4 DAG de execução — Fase 1
+
+```
+DEV-01 (0131) ──┐
+DEV-02 (0133/ORM)├─→ DEV-03 (normalizacao) ─→ DEV-04 (mapeamento_service) ─┬─→ DEV-05 (rotas admin) ─→ DEV-06 (UI)
+                 ┘                                                        │
+DEV-07 (scraper: op importar_catalogo) ───────────────────────────────────┤ (entrega pendentes via DEV-04/05)
+                                                                          │
+DEV-08 (consumo CLMF via serviço) ←──────────────────────────────────────┘
+DEV-09 (cron + config) ←── DEV-02
+
+Gate: QA-01..QA-08 + validação PO  →  D11 etapas 5–8 (snapshot → dry-run → --apply autorizado → pós-verificação)
+```
+
+### 8.5 DoD global — Fase 1
+
+1. Migrations `0131`/`0133` aplicadas **no local**, registradas em `migrations_log`, `diff_schema_local_prod.py` sem divergência nova.
+2. Paridade KNOWN_IDS demonstrada (QA-01); zero auto-create silencioso nos fluxos CLMF.
+3. Fila de revisão operável na UI com sugestões e ações em lote (QA-03/QA-04).
+4. `pytest` verde; `CHANGELOG.md` atualizado; este plano e `runbook` referenciando o novo fluxo.
+5. **Produção NÃO alterada nesta fase sem autorização expressa do PO** (D11 etapas 5–8).
 
 ---
 
@@ -399,6 +527,7 @@ Custo marginal de integrador novo após a fundação: **passos 1–4 + implement
 | Custo de revisão manual por tenant | onboarding lento | `importar_catalogo` traz o cadastro pronto (não descobrir "no susto"); sugestões trgm; ações em lote; meta pendentes→0 antes de ligar automações |
 | Divergência P/W de espaços de ID | 403 misteriosos em integração nova | toda migration nova segue convenção `0102`/`0103`; checklist no passo 1 do onboarding (§6) |
 | Dupla escrita durante transição (legado + serviço) | comportamento inconsistente | transição por fluxo (CLMF primeiro), com paridade garantida por seeds; resolver legado congelado até desativação formal |
+| Migration aplicada direto em produção sem validação | quebra de schema em produção | **D11**: fluxo obrigatório LOCAL → gate PO/QA → snapshot → dry-run → `--apply` só com autorização expressa; runner padrão `apply_migration_e9_tiss_prod.py`; `run_migrations.py` full proibido em prod |
 
 ---
 
@@ -409,6 +538,7 @@ Custo marginal de integrador novo após a fundação: **passos 1–4 + implement
 - `fluxos.md` — regras de convenio (§2), mapping convenio→integrador (§6.1), camadas de enforcement (§13), espaços de ID CAESAN (§14).
 - `docs/vinculacao_guias_agendamentos.md` — matching guia↔agendamento por triggers (inalterado; beneficia-se do de-para).
 - `docs/api_integration_guide.md` — contrato TaaS ("payload exaustivo"); mudança de credenciais-fora-de-params será registrada lá na Fase 3.
+- `docs/padronizacao_TISS/plano_implantacao_TISS.md` — normas N2–N4 de migrations (base da D11); `DEPLOY.md` §7/§9 (runners seletivos, gates) e `backend/scripts/apply_migration_e9_tiss_prod.py` (padrão de gate de produção).
 
 ---
 
