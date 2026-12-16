@@ -1431,9 +1431,18 @@ class ConfirmarPortalRequest(BaseModel):
 
 def _resolver_integrador_dos_agendamentos(db: Session, agendamentos: list) -> int:
     """Valida que todos os agendamentos pertencem a um mesmo integrador de
-    agendamento e retorna seu id (espaço W)."""
+    agendamento e retorna seu id (espaço W).
+
+    Fonte primária: agendamentos.id_integrador (escrito pelo sync — 0138/D8),
+    que funciona inclusive para convênios genéricos sem vínculo (ex.: Social/
+    Gratuidade vindos do CLMF). Fallback legado: convenios.id_integrador."""
     from services.integrador_strategy import resolver_integrador_do_convenio
-    integradores = {resolver_integrador_do_convenio(db, ag.id_convenio) for ag in agendamentos}
+    integradores = set()
+    for ag in agendamentos:
+        if getattr(ag, "id_integrador", None):
+            integradores.add(ag.id_integrador)
+        else:
+            integradores.add(resolver_integrador_do_convenio(db, ag.id_convenio))
     if None in integradores or len(integradores) != 1:
         raise HTTPException(
             status_code=400,
