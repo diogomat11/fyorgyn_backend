@@ -42,6 +42,15 @@ class AbaClmfStrategy(IntegradorAgendamentoStrategy):
             raise HTTPException(status_code=400, detail="Credenciais ABA CLMF não configuradas.")
         return uconv
 
+    def _params_credenciais(self, uconv: UserConvenio) -> dict:
+        """D9/vault (passo compat): credenciais deixam de viajar no job.params quando
+        HUB_PARAMS_SEM_CREDENCIAIS=1 — o worker carrega do banco (user_convenios)
+        via scraper._load_credentials. Default OFF = comportamento atual."""
+        if os.getenv("HUB_PARAMS_SEM_CREDENCIAIS", "").strip().lower() in ("1", "true"):
+            return {}
+        return {"login": uconv.login, "senha_criptografada": uconv.senha_criptografada,
+                "cod_prestador": uconv.cod_prestador}
+
     # ── OP1 sincronizar_agendamentos ──
     def sincronizar_agendamentos(self, user_id: int, data_inicio=None, data_fim=None,
                                  id_paciente: str = "0") -> Job:
@@ -59,9 +68,7 @@ class AbaClmfStrategy(IntegradorAgendamentoStrategy):
         params_dict = {
             "id_agendamento": portal_ids,
             "num_situacao": 0 if remover else 1,
-            "login": uconv.login,
-            "senha_criptografada": uconv.senha_criptografada,
-            "cod_prestador": uconv.cod_prestador,
+            **self._params_credenciais(uconv),
             "webhook_url": self._webhook_url()
         }
         return self._criar_job("confirmar_agendamento", user_id, params_dict)
@@ -75,9 +82,7 @@ class AbaClmfStrategy(IntegradorAgendamentoStrategy):
             "id_paciente": id_paciente,
             "tipo_desagendamento": motivo_mapeado,
             "doc_justificativa": doc_justificativa or "",
-            "login": uconv.login,
-            "senha_criptografada": uconv.senha_criptografada,
-            "cod_prestador": uconv.cod_prestador,
+            **self._params_credenciais(uconv),
             "webhook_url": self._webhook_url()
         }
         return self._criar_job("registrar_falta", user_id, params_dict)
@@ -91,9 +96,7 @@ class AbaClmfStrategy(IntegradorAgendamentoStrategy):
             "id_paciente": id_paciente,
             "data_inicial": data_inicial,
             "data_final": data_final,
-            "login": uconv.login,
-            "senha_criptografada": uconv.senha_criptografada,
-            "cod_prestador": uconv.cod_prestador,
+            **self._params_credenciais(uconv),
             "webhook_url": self._webhook_url()
         }
         return self._criar_job("remover_falta", user_id, params_dict)

@@ -4,6 +4,13 @@
 
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
+## [2026-12-16] — Fase 3 (passo 3): credenciais-saem-do-params (D9/vault, passo compat) + gate acumulado F1→F3
+
+- **Descoberta que viabiliza**: o scraper CLMF **já tem fallback de banco** (`101-aba_clmf/core/scraper.py::_load_credentials` lê `user_convenios` quando params não trazem credenciais — padrão que o Evoluir já usava) e os OPs confirmar/falta **não leem credenciais dos params** (usam a sessão do scraper). Credenciais nos params eram redundantes.
+- **`clmf.py::_params_credenciais`** — gated por `HUB_PARAMS_SEM_CREDENCIAIS`: ON → `login/senha_criptografada/cod_prestador` **não viajam** no `job.params` das OPs 3/4/5 (worker carrega do banco); OFF (default) → comportamento atual preservado. Smoke local: flag ON sem `login` nos params; flag OFF idêntico ao atual.
+- **Sequência de ativação (pós-deploy)**: 1) atualizar workers com o código atual; 2) setar `HUB_PARAMS_SEM_CREDENCIAIS=1` no `.env` do hub; 3) validar OPs 3/4/5 na semana (uma execução real por OP).
+- **Gate acumulado**: `apply_migration_f1_mapeamento_prod.py` agora cobre **0131→0138** (6 migrations: F1 0131/0133, F2 0136/0137, F3 0135/0138) — dry-run local: 6/6 SKIP (todas já aplicadas no local). Produção: dry-run read-only disponível; `--apply` segue exigindo autorização expressa do PO.
+
 ## [2026-12-16] — Fase 3 (passo 2): HMAC no canal worker→hub (fim dos webhooks sem autenticação)
 
 - **Backend (`services/webhook_security.py`)** — verificação HMAC-SHA256 do body bruto + timestamp com janela anti-replay (±300s, `HUB_WEBHOOK_MAX_SKEW_S`): headers `X-Hub-Signature-256` / `X-Hub-Timestamp`; dependency assíncrona aplicada em **9 rotas** (5 endpoints: `/api/jobs/webhook`, `/{id}/result`, `/{id}/result/partial`, `/webhook/goiania/op4` e o fallback global no `main.py`).
