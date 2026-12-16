@@ -197,11 +197,16 @@ def _auto_match(db: Session, user_id: int, entidade: str, id_externo: str,
             if id_convenio:
                 q = q.filter(Procedimento.id_convenio == id_convenio)
             hits = q.all()
+            prior = [p for p in hits if p.user_id == user_id]
+            hits = prior or hits
             if len(hits) == 1:
                 return ({"id_canonico": hits[0].id_procedimento, "metodo": "exato"}, False)
         if nome_norm and id_convenio:
-            hits = [p for p in db.query(Procedimento).filter(Procedimento.id_convenio == id_convenio).all()
-                    if normalizar_texto(p.nome) == nome_norm]
+            candidatos = db.query(Procedimento).filter(Procedimento.id_convenio == id_convenio).all()
+            # prioridade: catálogo do tenant (D4) — fallback legado compartilhado (user_id NULL)
+            hits = [p for p in candidatos if p.user_id == user_id and normalizar_texto(p.nome) == nome_norm]
+            if not hits:
+                hits = [p for p in candidatos if p.user_id is None and normalizar_texto(p.nome) == nome_norm]
             if len(hits) == 1:
                 return ({"id_canonico": hits[0].id_procedimento, "metodo": "auto"}, False)
             if len(hits) > 1:
@@ -342,7 +347,8 @@ def criar_e_vincular(db: Session, id_mapeamento: int, nome: str,
         obj = Unidade(id_unidade=id_unidade_ext, nome=nome, user_id=row.user_id, status="Ativo")
     elif entidade == "procedimento":
         obj = Procedimento(nome=nome, id_convenio=(extra.get("id_convenio") or None),
-                           codigo_procedimento=(extra.get("codigo_tiss") or None))
+                           codigo_procedimento=(extra.get("codigo_tiss") or None),
+                           user_id=row.user_id)  # catálogo próprio do tenant (D4/0136)
     elif entidade == "profissional":
         obj = CorpoClinico(nome=nome, user_id=row.user_id, area=extra.get("area") or "")
     else:  # defensive

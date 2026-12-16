@@ -1226,12 +1226,41 @@ def _resolve_job_integrador(db: Session, job):
     return row[0] if row and row[0] else None
 
 
+def _sync_evoluir_catalogo(db: Session, job, synced_counts: dict):
+    """OP importar_catalogo do Evoluir (de-para, estágio 1+2 do D5): registra
+    areas/profissionais/pacientes na fila de mapeamento e tenta auto-match."""
+    from services import mapeamento_service
+
+    rd = job.result_data if isinstance(job.result_data, dict) else {}
+    itens = rd.get("catalogo") or (rd.get("data") or {}).get("catalogo") or []
+    if not itens:
+        db.add(Log(
+            job_id=job.id, user_id=job.user_id, level="WARN",
+            message="[Evoluir OP catálogo] resultado sem 'catalogo' — nada importado."
+        ))
+        return
+    contagem = mapeamento_service.importar_itens_catalogo(db, job.user_id, 100, itens)
+    db.add(Log(
+        job_id=job.id, user_id=job.user_id, level="INFO",
+        message=(f"[Evoluir OP catálogo] {contagem['total']} itens: "
+                 f"{contagem['auto']} auto / {contagem['exato']} exato / "
+                 f"{contagem['pendentes']} pendentes / {contagem['conflitos']} conflitos / "
+                 f"{contagem['existentes']} já ativos / {contagem['ignorados']} ignorados.")
+    ))
+    synced_counts["catalogo"] = contagem
+
+
 def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
     """Handler de consumo de resultados do integrador Evoluir.
 
     Extraído do loop de sync_completed_worker_jobs (paridade 1:1); chamado por
     services.integrador_strategy.evoluir.EvoluirStrategy.consumir_resultado."""
     rotina = str(job.rotina).lower()
+
+    if "op_catalogo" in rotina or "importar_catalogo" in rotina:
+        _sync_evoluir_catalogo(db, job, synced_counts)
+        return
+
     results_list = _extract_results_list(job.result_data)
 
     if results_list:
@@ -1503,6 +1532,9 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
 
         elif "op5" in rotina or rotina == "5":
             from models import CorpoClinico
+            # Fase 2 (D9): tenant do job — fim do hardcode user_id=14 (quebrava o
+            # isolamento multi-tenant assim que um 2º tenant Evoluir existisse).
+            tenant_id = job.user_id
             for p in results_list:
                 id_prof = str(p.get("id_profissional", "")).strip()
                 nome_prof = p.get("nome_profissional")
@@ -1529,12 +1561,14 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
                         conselho_val = "CRP"
                     elif "psicopedagogia" in spec_lower:
                         has_crp = db.query(CorpoClinico).filter(
+                            CorpoClinico.user_id == tenant_id,
                             CorpoClinico.id_profissional == id_prof,
                             CorpoClinico.conselho == "CRP"
                         ).first() is not None
                         conselho_val = "CRP" if has_crp else "ABPP"
                     elif "psicomotricista" in spec_lower or "psicomotricidade" in spec_lower:
                         has_crefito = db.query(CorpoClinico).filter(
+                            CorpoClinico.user_id == tenant_id,
                             CorpoClinico.id_profissional == id_prof,
                             CorpoClinico.conselho == "CREFITO"
                         ).first() is not None
@@ -1559,6 +1593,7 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
                         cbo_val = "223915"
 
                     existing_prof = db.query(CorpoClinico).filter(
+                        CorpoClinico.user_id == tenant_id,
                         CorpoClinico.id_profissional == id_prof,
                         CorpoClinico.area == spec_clean
                     ).first()
@@ -1575,11 +1610,12 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
                             existing_prof.CBO = cbo_val
                         existing_prof.status = "ativo"
                         existing_prof.tipo_profissional = "profissional"
-                        existing_prof.user_id = 14
+                        existing_prof.user_id = tenant_id
                         synced_counts["updated"] += 1
                     else:
                         if not conselho_val or not cbo_val:
                             any_prof_record = db.query(CorpoClinico).filter(
+                                CorpoClinico.user_id == tenant_id,
                                 CorpoClinico.id_profissional == id_prof
                             ).first()
                             if any_prof_record:
@@ -1595,11 +1631,11 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
                             area=spec_clean,
                             conselho=conselho_val,
                             registro=registro_val,
-                            UF="GO",
+                            UF=None,  # UF não vem do portal — tenant preenche (fim do "GO" hardcoded)
                             CBO=cbo_val,
                             status="ativo",
                             tipo_profissional="profissional",
-                            user_id=14
+                            user_id=tenant_id
                         )
                         db.add(new_prof)
                         synced_counts["inserted"] += 1

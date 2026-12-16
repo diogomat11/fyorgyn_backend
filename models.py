@@ -478,6 +478,7 @@ class Procedimento(Base):
     codigo_procedimento = Column(Text)
     faturamento = Column(Text)
     status = Column(Text, default="ativo")
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)  # D4: NULL = legado compartilhado
     id_convenio = Column(Integer, ForeignKey("convenios.id_convenio", ondelete="SET NULL"), nullable=True)
     id_area = Column(Integer, ForeignKey("areas_atuacao.id_area", ondelete="SET NULL"), nullable=True)
 

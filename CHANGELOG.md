@@ -4,6 +4,23 @@
 
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
+## [2026-12-16] — Fase 2 (Evoluir onda 2): de-para do catálogo Evoluir + fim do hardcode user_id=14 — aplicado no LOCAL
+
+### Backend
+- **DEV-13 (D9)** — fim do hardcode de tenant na importação de corpo clínico Evoluir (`guias_sync_service.py` op5): `user_id=14` → `job.user_id` e os 4 lookups de `CorpoClinico` escopados por tenant (antes podiam cruzar clínicas); `UF="GO"` → `NULL` (tenant preenche). Comportamento idêntico enquanto só o tenant 14 usa Evoluir; correto quando o 2º entrar.
+- **DEV-12 (D4)** — **`0136_procedimentos_user_id.sql`** (local, `migrations_log` 140): `procedimentos.user_id` com NULL = catálogo legado compartilhado / NOT NULL = catálogo do tenant (sem backfill duplicante); ORM + `mapeamento_service` prioriza catálogo do tenant com fallback ao legado.
+- **DEV-10 (D5)** — **`0137_catalogo_importar_evoluir.sql`** (local, `migrations_log` 141): OP `op_catalogo_importar`/`importar_catalogo` catalogada para o 100 (worker + espelho public); `EvoluirStrategy.importar_catalogo` (job p/ tenant); consumer `_sync_evoluir_catalogo` → `mapeamento_service.importar_itens_catalogo(db, user, 100, ...)`; rota admin `POST /api/mapeamentos/importar-catalogo/100` liberada via capabilities.
+- **Smoke local verde**: capabilities 100 ✓; strategy cria job ✓; consumer importa catálogo (área auto-bind por nome único; profissional/paciente → pendentes na fila) ✓; regressão **QA-F1 7/7 PASS**.
+
+### Local_worker
+- **`100-evoluir/op/op_catalogo_importar.py`** — catálogo derivado dos endpoints existentes do portal: áreas (`/painel/cadastros/especialidades`), profissionais (lista + `/api/usuario/{id}?perfil=profissionais`: CPF/registro/especialidades) e pacientes (paginado, "Plano:" vai no payload p/ binding futuro de convenio). Contrato igual ao CLMF: `{"catalogo": [...]}`.
+
+### Bloqueio honesto — DEV-11 (agenda Evoluir)
+- **`sincronizar_agendamentos`/confirmar/falta do Evoluir continuam 403**: o portal **não expõe nenhum endpoint de agenda** (varredura no scraper, docs e repo origem `clmf_hub_basic`). Backlog E1–E4 (`plano_integradores_agendamento` §12.2) exige sondagem ao vivo do `sistemaevoluir.com.br` (candidato: affordance de grade/disponibilidade por profissional + rotas `/api/*` do SPA). Nenhum endpoint foi inventado.
+
+### Produção
+- **Intocada.** Migrations 0131/0133 (gate F1) e agora 0136/0137 aguardam a mesma autorização expressa do PO — runner do gate a ser estendido para a lista da Fase 2 quando autorizado.
+
 ## [2026-12-15] — Centralização de docs no repo backend + snapshot `feat/padronizacao-tiss` dos 4 repos + Plano estratégico de mapeamento v1.1
 
 ### Implementado — Fase 1 do plano de mapeamento (DEV-01..09, apenas LOCAL — produção intocada)

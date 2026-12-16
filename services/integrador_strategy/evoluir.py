@@ -1,9 +1,10 @@
 """Estratégia do integrador Evoluir (id_integrador=100, espaço W).
 
 Domínio pacientes/PTS/faturamento: OPs canônicas registradas no catálogo
-(op1/op4/op5/op6/op7). OPs do domínio agendamento (sincronizar/confirmar/
-faltar) NÃO existem no catálogo → 403 automático (bloqueio D4, onda 2 no
-plano para implementação futura no portal).
+(op1/op4/op5/op6/op7). Onda 2: `importar_catalogo` ativa (areas/profissionais/
+pacientes → fila de de-para, D5/DEV-10). OPs do domínio AGENDA (sincronizar/
+confirmar/faltar) seguem 403 — o portal não expõe endpoints de agenda
+(backlog E1–E4 do plano_integradores_agendamento §12.2).
 """
 from models import Job
 from services.integrador_strategy.base import IntegradorAgendamentoStrategy
@@ -13,8 +14,14 @@ class EvoluirStrategy(IntegradorAgendamentoStrategy):
     id_integrador = 100
     sigla = "EVOLUIR"
 
-    # OPs do domínio agendamento: base já responde 403 ("Operação não suportada
-    # pelo integrador Evoluir.") — não sobrescrever até a onda 2.
+    # OPs do domínio agenda: base já responde 403 ("Operação não suportada pelo
+    # integrador Evoluir.") — não sobrescrever até existir endpoint no portal.
+
+    def importar_catalogo(self, user_id: int, dias_passados: int = 90,
+                          dias_futuros: int = 90, **kw) -> Job:
+        """Estágio 1 do de-para (D5/DEV-10): catálogo areas/profissionais/pacientes."""
+        params_dict = {"max_pacientes_paginas": kw.get("max_pacientes_paginas", 10)}
+        return self._criar_job("importar_catalogo", user_id, params_dict)
 
     def consumir_resultado(self, job: Job, synced_counts: dict = None) -> None:
         from services.guias_sync_service import _consume_evoluir
