@@ -240,6 +240,7 @@ from routes import (
     unidades, crm, integradores, comprovante, workflow_trigger, crons,
     docs_rm, docs_clinicos, recurso_glosa, tiss, execucoes, mapeamentos
 )
+from services.webhook_security import verificar_hmac_hub
 
 # ── Rate Limiter Middleware ──
 import time
@@ -325,7 +326,8 @@ def global_webhook_fallback(
     background_tasks: BackgroundTasks,
     job_id: Optional[int] = None,
     payload: dict = Body(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _hmac=Depends(verificar_hmac_hub)
 ):
     """Rota global de fallback para webhooks prevenindo erros 404 de qualquer worker."""
     from routes.jobs import receive_worker_webhook, submit_job_result, WebhookPayload

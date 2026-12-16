@@ -17,6 +17,7 @@ import urllib.parse
 from security_utils import decrypt_password
 from timezone_utils import localize_datetime
 from services import storage_service
+from services.webhook_security import verificar_hmac_hub
 
 router = APIRouter(
     prefix="/jobs",
@@ -1787,7 +1788,8 @@ def submit_job_result(
     job_id: int,
     background_tasks: BackgroundTasks,
     payload: dict = Body(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _hmac=Depends(verificar_hmac_hub)
 ):
     """
     Webhook call from worker/dispatcher to submit job results.
@@ -2017,7 +2019,8 @@ OP4_ROTINAS = ("4", "op4", "op4_finalizados", "finalizados", "exames_finalizados
 def submit_job_result_partial(
     job_id: int,
     payload: dict = Body(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _hmac=Depends(verificar_hmac_hub)
 ):
     """
     Webhook de entrega PARCIAL (chunks) do worker durante jobs longos (OP4).
@@ -2085,6 +2088,7 @@ class WebhookPayload(BaseModel):
 def receive_worker_webhook(
     payload: WebhookPayload,
     background_tasks: BackgroundTasks,
+    _hmac=Depends(verificar_hmac_hub),
     db: Session = Depends(get_db)
 ):
     """
@@ -2253,6 +2257,7 @@ def receive_goiania_op4_webhook(
     payload: dict = Body(...),
     background_tasks: BackgroundTasks = None,
     db: Session = Depends(get_db),
+    _hmac=Depends(verificar_hmac_hub),
 ):
     """
     Webhook recebido do backend_worker após conclusão do job OP4 Unimed Goiânia.

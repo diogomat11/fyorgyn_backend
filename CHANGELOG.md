@@ -4,6 +4,14 @@
 
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
+## [2026-12-16] — Fase 3 (passo 2): HMAC no canal worker→hub (fim dos webhooks sem autenticação)
+
+- **Backend (`services/webhook_security.py`)** — verificação HMAC-SHA256 do body bruto + timestamp com janela anti-replay (±300s, `HUB_WEBHOOK_MAX_SKEW_S`): headers `X-Hub-Signature-256` / `X-Hub-Timestamp`; dependency assíncrona aplicada em **9 rotas** (5 endpoints: `/api/jobs/webhook`, `/{id}/result`, `/{id}/result/partial`, `/webhook/goiania/op4` e o fallback global no `main.py`).
+- **Modo compat (rollout gradual)**: sem `HUB_WEBHOOK_HMAC_SECRET` configurado no hub, a verificação fica **desligada** (aceita não-assinado) e avisa 1x. Quando o **MESMO** secret for setado nos dois lados, o enforcement é automático — sem novo deploy.
+- **Local_worker (`Worker/hub_sign.py`)** — `sign_headers`/`post_signed` (serializa e assina o body bruto); `post_hub` do **hub_client** e a cópia do **dispatcher** agora enviam assinado quando o secret existe; os posters diretos (OP4 chunks, Bradesco MFA) já passam por `post_hub` — cobertura única.
+- **Smoke local verde**: sem headers → 401; replay → 401; assinatura errada → 401; correta → OK; compat → OK; **interop worker→hub** (assinatura do `hub_sign` validada pelo `verificar_assinatura`) → OK. Regressão QA-F1 7/7 PASS.
+- **Checklist de ativação (deploy)**: 1) deploy backend + worker com este código; 2) gerar secret (`python -c "import secrets; print(secrets.token_hex(32))"`) e setar `HUB_WEBHOOK_HMAC_SECRET` no `.env` do hub E no ambiente do worker; 3) `HUB_WEBHOOK_MAX_SKEW_S` opcional (default 300s); 4) monitorar 401 nos logs após ativar. **Credenciais-fora-de-params segue deferido** (vault do plano de implantação).
+
 ## [2026-12-16] — Fase 3 (passo 1): desacoplamento integrador↔convenio (D10) e identidade composta de agendamentos (D8) — aplicado no LOCAL
 
 - **`0135_relax_integrador_convenio.sql`** (local, `migrations_log` 143): `public.integradores.id_convenio` e `public.integrador_operacoes.id_convenio` agora **nullable** — o vínculo convenio↔integrador é obrigatório só para `tipo_operacao='convenio'` (D10); placeholders 0073b/0084b intactos; `worker.jobs.id_convenio` segue NOT NULL nesta etapa. Papéis dos schemas definidos pelo PO registrados no plano (worker = cadastro dos integradores; public = relações tenant↔integrador e convenio↔integrador).
