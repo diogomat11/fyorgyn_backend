@@ -2125,6 +2125,29 @@ def receive_worker_webhook(
         db.add(job)
         should_resync = payload.status == "success"
     else:
+        # OP9 Evoluir: chunks incrementais durante o processamento (detalhes chegam
+        # em lotes ANTES do resultado final do dispatcher). Faz merge dedupe por id
+        # e mantém o job em 'processing' — o post final consolida e reabre o consumo.
+        if (str(payload.rotina) == "op9_sincronizar_agendamentos"
+                and isinstance(payload.result_data, dict)
+                and payload.result_data.get("chunk_op9")
+                and payload.status != "success"):
+            anteriores = {}
+            if isinstance(job.result_data, dict):
+                for a in (job.result_data.get("agendamentos") or []):
+                    anteriores[str(a.get("id"))] = a
+            for a in (payload.result_data.get("agendamentos") or []):
+                anteriores[str(a.get("id"))] = a
+            job.result_data = {
+                "agendamentos": list(anteriores.values()),
+                "janela": payload.result_data.get("janela") or (job.result_data or {}).get("janela"),
+                "chunk_op9": True,
+            }
+            job.status = "processing"
+            job.attempts = payload.attempts
+            db.commit()
+            return {"status": "success", "message": f"Chunk OP9 acumulado no Job {payload.job_id} ({len(anteriores)} agendamentos)."}
+
         # Só reabre o consumo se há resultado novo (ver submit_job_result).
         already_consumed = job.status == "success" and job.result_consumed
         should_resync = payload.status == "success" and (
