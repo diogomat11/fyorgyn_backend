@@ -1370,10 +1370,11 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             return "Confirmado"
         return "A Confirmar"
 
-    linhas = []
+    linhas_por_uid = {}  # garante: o mesmo INSERT nunca carrega chave de conflito duplicada
     from services.normalizacao import normalizar_texto
     pacientes_por_nome = None  # cache lazy: nome normalizado -> carteirinha (fallback v3 sem IDs)
     for it in unicos:
+        uid = str(it.get("id") or "").strip()  # identidade definida no dedupe acima
         status_hub = _status_hub(it)
         data_val = _parse_dt(it.get("data"))
         # convenio: UUID do detalhe OU nome do plano (relatório v3) — binding por nome
@@ -1409,7 +1410,7 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             db, job.user_id, 100, "profissional",
             prof_id or (f"nome:{normalizar_texto(nome_prof)}" if nome_prof else None),
             nome_externo=nome_prof)
-        linhas.append({
+        linhas_por_uid[uid] = {
             "id_externo": uid,
             "id_integrador": 100,
             "user_id": job.user_id,
@@ -1427,7 +1428,12 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             "Tipo_atendimento": it.get("especialidade"),
             "numero_guia": it.get("numero_guia"),
             "Status": status_hub,
-        })
+        }
+
+    # linhas duplicadas no relatório (mesma paciente+data+sala+profissional, ex.:
+    # 'Nova' e 'Reposição' do mesmo slot) são o MESMO agendamento para o HUB —
+    # mantém a última (status mais recente).
+    linhas = list(linhas_por_uid.values())
 
     if linhas:
         stmt = pg_insert(Agendamento).values(linhas)
