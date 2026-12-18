@@ -1339,26 +1339,27 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
         ))
         return
 
-    # dedupe por id externo (reposições podem repetir o pai na mesma janela)
+    # dedupe por identidade: id do detalhe OU composto estável do relatório v3
     vistos, unicos = set(), []
     for it in itens:
         if not isinstance(it, dict):
             continue
-        uid = str(it.get("id") or "").strip()
-        if not uid or uid in vistos:
+        uid = str(it.get("id") or "").strip() or "|".join(
+            str(it.get(k) or "") for k in ("nome_paciente", "data", "sala", "nome_profissional")
+        )
+        if not uid.strip("|") or uid in vistos:
             continue
         vistos.add(uid)
+        it["id"] = uid  # identidade única usada como id_externo no upsert
         unicos.append(it)
 
     def _parse_dt(v):
         if isinstance(v, str) and v:
-            try:
-                return _dt.strptime(v[:19], "%Y-%m-%d %H:%M:%S")
-            except ValueError:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M", "%Y-%m-%d"):
                 try:
-                    return _dt.strptime(v[:10], "%Y-%m-%d")
+                    return _dt.strptime(v[:19], fmt)
                 except ValueError:
-                    return None
+                    continue
         return None
 
     def _status_hub(it):
@@ -1370,23 +1371,44 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
         return "A Confirmar"
 
     linhas = []
+    from services.normalizacao import normalizar_texto
+    pacientes_por_nome = None  # cache lazy: nome normalizado -> carteirinha (fallback v3 sem IDs)
     for it in unicos:
-        uid = str(it.get("id")).strip()
         status_hub = _status_hub(it)
         data_val = _parse_dt(it.get("data"))
+        # convenio: UUID do detalhe OU nome do plano (relatório v3) — binding por nome
+        plano_id = it.get("plano_saude_id")
+        plano_nome = it.get("nome_plano_saude")
         binding_conv = mapeamento_service.resolver(
-            db, job.user_id, 100, "convenio", it.get("plano_saude_id"),
-            nome_externo=it.get("nome_plano_saude"))
-        binding_pac = mapeamento_service.resolver(
-            db, job.user_id, 100, "paciente", it.get("paciente_id"),
-            nome_externo=it.get("nome_paciente"))
-        binding_prof = mapeamento_service.resolver(
-            db, job.user_id, 100, "profissional", it.get("profissional_id"),
-            nome_externo=it.get("nome_profissional"))
+            db, job.user_id, 100, "convenio",
+            plano_id or (f"nome:{normalizar_texto(plano_nome)}" if plano_nome else None),
+            nome_externo=plano_nome)
+        # paciente: UUID do detalhe OU cascade por nome (padrão dos ops Evoluir)
+        pac_id = it.get("paciente_id")
+        binding_pac = None
         cart = None
-        if binding_pac:
-            cart = db.query(Carteirinha).filter(
-                Carteirinha.id == int(binding_pac.id_canonico)).first()
+        if pac_id:
+            binding_pac = mapeamento_service.resolver(
+                db, job.user_id, 100, "paciente", pac_id,
+                nome_externo=it.get("nome_paciente"))
+            if binding_pac:
+                cart = db.query(Carteirinha).filter(
+                    Carteirinha.id == int(binding_pac.id_canonico)).first()
+        nome_pac = it.get("nome_paciente")
+        if cart is None and nome_pac:
+            if pacientes_por_nome is None:
+                pacientes_por_nome = {}
+                for c in db.query(Carteirinha).filter(Carteirinha.user_id == job.user_id).all():
+                    if c.paciente:
+                        pacientes_por_nome.setdefault(normalizar_texto(c.paciente), c)
+            cart = pacientes_por_nome.get(normalizar_texto(nome_pac))
+        # profissional: UUID OU nome (resolver já casa por conselho/cpf/nome)
+        prof_id = it.get("profissional_id")
+        nome_prof = it.get("nome_profissional")
+        binding_prof = mapeamento_service.resolver(
+            db, job.user_id, 100, "profissional",
+            prof_id or (f"nome:{normalizar_texto(nome_prof)}" if nome_prof else None),
+            nome_externo=nome_prof)
         linhas.append({
             "id_externo": uid,
             "id_integrador": 100,
