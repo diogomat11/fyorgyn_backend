@@ -142,6 +142,11 @@ def create_agendamento(req: CreateAgendamentoRequest, db: Session = Depends(get_
 
     try:
         db.add(new_agendamento)
+        db.flush()
+        # D8 final: agendamento extrapolado não tem id externo — a chave INT que o
+        # frontend usa (id_agendamento) passa a ser o próprio surrogate.
+        if new_agendamento.id_agendamento is None:
+            new_agendamento.id_agendamento = new_agendamento.id
         db.commit()
         db.refresh(new_agendamento)
         try:

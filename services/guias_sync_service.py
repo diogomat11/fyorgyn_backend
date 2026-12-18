@@ -80,6 +80,95 @@ def _split_capturadas_por_outro_prestador(db: Session, job, results_list: list) 
     return filtrados, len(capturadas)
 
 
+# ── IPASGO: PDF oficial da guia (OP12 encadeada a partir da OP11/OP1) ───────
+_ROTINAS_OP12_PDF = ("12", "op12_impressao_api")
+
+
+def _agendar_op12_pdf_guias(db: Session, job) -> int:
+    """
+    IPASGO: a OP11 (importação) e a OP1 (autorização, que roda a OP11 por dentro)
+    devolvem `guias_sem_pdf` — guias com senha cujo PDF oficial ainda não está
+    armazenado na hub. Para cada uma cria um job OP12 encadeado (depending_id)
+    que baixa o PDF do portal e armazena; o botão "Imprimir" da hub abre esse
+    PDF. Mesmo padrão do job de consulta do multiprestador acima: params
+    herdados do job de origem (login/senha/prestador/webhook).
+
+    Idempotente: não cria OP12 para guia que já tem OP12 pendente/em processo
+    (o projeto não tem dedupe genérico de jobs). Retorna quantos jobs criou.
+    """
+    rotina = str(job.rotina or "").lower()
+    res = job.result_data if isinstance(job.result_data, dict) else {}
+    if rotina in ("11", "op11_import_guias_api"):
+        guias_sem_pdf = res.get("guias_sem_pdf")  # chave extra do envelope
+    elif rotina in ("1", "op1_autorizar_facplan"):
+        carga = res.get("data")  # a OP1 repassa dentro do próprio resultado
+        guias_sem_pdf = carga.get("guias_sem_pdf") if isinstance(carga, dict) else None
+    else:
+        return 0
+    if not isinstance(guias_sem_pdf, list) or not guias_sem_pdf:
+        return 0
+
+    from models import Job as JobModel
+
+    guias_na_fila = set()
+    pendentes = db.query(JobModel).filter(
+        JobModel.id_convenio == 6,
+        JobModel.rotina.in_(list(_ROTINAS_OP12_PDF)),
+        JobModel.status.in_(["pending", "processing"]),
+    ).all()
+    for p in pendentes:
+        p_dict = p.params if isinstance(p.params, dict) else {}
+        g = str(p_dict.get("guia") or "").strip()
+        if g:
+            guias_na_fila.add(g)
+
+    orig_params = job.params
+    if isinstance(orig_params, str):
+        try:
+            orig_params = json.loads(orig_params)
+        except Exception:
+            orig_params = {}
+    orig_params = dict(orig_params or {})
+
+    criados = 0
+    for item in guias_sem_pdf:
+        if not isinstance(item, dict):
+            continue
+        guia = str(item.get("guia") or "").strip()
+        guia_prestador = str(item.get("guia_prestador") or "").strip()
+        if not guia or not guia_prestador or guia in guias_na_fila:
+            continue
+        params = {k: v for k, v in orig_params.items()
+                  if k not in ("data_ini", "data_fim", "situacao", "codigoBeneficiario")}
+        params.update({
+            "guia": guia,
+            "numero_guia": guia,
+            "GuiaPrestador": guia_prestador,
+            "url_relatorio": str(item.get("url_relatorio") or ""),
+            "origem_job_id": job.id,
+        })
+        db.add(JobModel(
+            carteirinha_id=job.carteirinha_id,
+            id_convenio=6,
+            user_id=job.user_id,
+            rotina="12",
+            status="pending",
+            priority=0,
+            max_attempts=3,
+            depending_id=job.id,
+            params=params,
+        ))
+        guias_na_fila.add(guia)
+        criados += 1
+
+    if criados:
+        print(
+            f"[IPASGO PDF] Job {job.id} (rotina {job.rotina}): {criados} job(s) OP12 de download "
+            f"de PDF criado(s) para guia(s) com senha sem PDF armazenado."
+        )
+    return criados
+
+
 def _persist_valida_prestador(db: Session, guia_numero: str, codigo_procedimento: str, valida_json: dict) -> int:
     """
     Persiste o JSON `valida_prestador` em public.base_guias para a guia identificada
@@ -1226,6 +1315,135 @@ def _resolve_job_integrador(db: Session, job):
     return row[0] if row and row[0] else None
 
 
+def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
+    """OP9 Evoluir (onda 2, DEV-11): upserta a grade da agenda via de-para (D8/0140).
+
+    Identidade: id_externo = UUID do portal, único por (user_id, id_integrador).
+    Entidades resolvidas pelo mapeamento_service com as chaves universais do portal
+    (plano_saude_id, paciente_id, profissional_id). Placeholder tolerante (§5.4):
+    agendamento sempre salvo; pendências ficam na fila do de-para."""
+    from sqlalchemy import text as sa_text
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy import func
+    from datetime import datetime as _dt
+
+    from services import mapeamento_service
+    from models import Agendamento, Carteirinha
+
+    rd = job.result_data if isinstance(job.result_data, dict) else {}
+    itens = rd.get("agendamentos") or (rd.get("data") or {}).get("agendamentos") or []
+    if not itens:
+        db.add(Log(
+            job_id=job.id, user_id=job.user_id, level="WARN",
+            message="[Evoluir OP9] resultado sem 'agendamentos' — nada importado."
+        ))
+        return
+
+    # dedupe por id externo (reposições podem repetir o pai na mesma janela)
+    vistos, unicos = set(), []
+    for it in itens:
+        if not isinstance(it, dict):
+            continue
+        uid = str(it.get("id") or "").strip()
+        if not uid or uid in vistos:
+            continue
+        vistos.add(uid)
+        unicos.append(it)
+
+    def _parse_dt(v):
+        if isinstance(v, str) and v:
+            try:
+                return _dt.strptime(v[:19], "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                try:
+                    return _dt.strptime(v[:10], "%Y-%m-%d")
+                except ValueError:
+                    return None
+        return None
+
+    def _status_hub(it):
+        st = str(it.get("status") or "").lower()
+        if "falta" in st:
+            return "Falta"
+        if st in ("concluida", "realizada") or it.get("confirmed_at"):
+            return "Confirmado"
+        return "A Confirmar"
+
+    linhas = []
+    for it in unicos:
+        uid = str(it.get("id")).strip()
+        status_hub = _status_hub(it)
+        data_val = _parse_dt(it.get("data"))
+        binding_conv = mapeamento_service.resolver(
+            db, job.user_id, 100, "convenio", it.get("plano_saude_id"),
+            nome_externo=it.get("nome_plano_saude"))
+        binding_pac = mapeamento_service.resolver(
+            db, job.user_id, 100, "paciente", it.get("paciente_id"),
+            nome_externo=it.get("nome_paciente"))
+        binding_prof = mapeamento_service.resolver(
+            db, job.user_id, 100, "profissional", it.get("profissional_id"),
+            nome_externo=it.get("nome_profissional"))
+        cart = None
+        if binding_pac:
+            cart = db.query(Carteirinha).filter(
+                Carteirinha.id == int(binding_pac.id_canonico)).first()
+        linhas.append({
+            "id_externo": uid,
+            "id_integrador": 100,
+            "user_id": job.user_id,
+            "id_paciente": str(it.get("paciente_id") or ""),
+            "id_carteirinha": int(binding_pac.id_canonico) if binding_pac else None,
+            "carteirinha": cart.carteirinha if cart else "",
+            "Nome_Paciente": it.get("nome_paciente"),
+            "id_convenio": int(binding_conv.id_canonico) if binding_conv else None,
+            "nome_convenio": it.get("nome_plano_saude"),
+            "data": data_val.date() if data_val else None,
+            "hora_inicio": data_val.time() if data_val else None,
+            "sala": it.get("sala"),
+            "Id_profissional": str(it.get("profissional_id") or ""),
+            "Nome_profissional": it.get("nome_profissional"),
+            "Tipo_atendimento": it.get("especialidade"),
+            "numero_guia": it.get("numero_guia"),
+            "Status": status_hub,
+        })
+
+    if linhas:
+        stmt = pg_insert(Agendamento).values(linhas)
+        update_set = {
+            "id_carteirinha": stmt.excluded.id_carteirinha,
+            "carteirinha": stmt.excluded.carteirinha,
+            "Nome_Paciente": stmt.excluded.Nome_Paciente,
+            "id_convenio": stmt.excluded.id_convenio,
+            "nome_convenio": stmt.excluded.nome_convenio,
+            "data": stmt.excluded.data,
+            "hora_inicio": stmt.excluded.hora_inicio,
+            "sala": stmt.excluded.sala,
+            "Id_profissional": stmt.excluded.Id_profissional,
+            "Nome_profissional": stmt.excluded.Nome_profissional,
+            "Tipo_atendimento": stmt.excluded.Tipo_atendimento,
+            "numero_guia": stmt.excluded.numero_guia,
+            "Status": stmt.excluded.Status,
+            "data_update": func.now(),
+        }
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["user_id", "id_integrador", "id_externo"],
+            set_=update_set,
+        )
+        db.execute(stmt)
+        # chave INT do frontend (id_agendamento): portal-UUID recebe o surrogate
+        db.execute(sa_text(
+            "UPDATE public.agendamentos SET id_agendamento = id::int "
+            "WHERE id_integrador = 100 AND id_agendamento IS NULL"))
+        synced_counts["inserted"] += len(linhas)
+
+    janela = rd.get("janela") or {}
+    db.add(Log(
+        job_id=job.id, user_id=job.user_id, level="INFO",
+        message=(f"[Evoluir OP9] {len(linhas)} agendamentos sincronizados "
+                 f"(janela {janela.get('data_inicio')}..{janela.get('data_fim')}).")
+    ))
+
+
 def _sync_evoluir_catalogo(db: Session, job, synced_counts: dict):
     """OP importar_catalogo do Evoluir (de-para, estágio 1+2 do D5): registra
     areas/profissionais/pacientes na fila de mapeamento e tenta auto-match."""
@@ -1259,6 +1477,10 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
 
     if "op_catalogo" in rotina or "importar_catalogo" in rotina:
         _sync_evoluir_catalogo(db, job, synced_counts)
+        return
+
+    if "op9" in rotina or "sincronizar_agendamentos" in rotina:
+        _sync_evoluir_op9(db, job, synced_counts)
         return
 
     results_list = _extract_results_list(job.result_data)
@@ -2396,6 +2618,32 @@ def _process_single_job(db: Session, job, synced_counts: dict) -> None:
                 p for p in pending if p.get("job_id") != job.id
             ]
 
+        # IPASGO: guias com senha e sem PDF oficial armazenado → OP12 encadeada
+        # (download do PDF). Falha nesse passo não pode derrubar o consumo da
+        # importação — por isso o savepoint.
+        if job.id_convenio == 6:
+            nested = db.begin_nested()
+            try:
+                agendados = _agendar_op12_pdf_guias(db, job)
+                if agendados:
+                    db.add(Log(
+                        job_id=job.id,
+                        user_id=job.user_id,
+                        carteirinha_id=job.carteirinha_id,
+                        level="INFO",
+                        message=(
+                            f"[SYNC] {agendados} guia(s) com senha sem PDF armazenado → "
+                            f"job(s) OP12 (download do PDF oficial) agendado(s)."
+                        ),
+                    ))
+                db.flush()
+                nested.commit()
+                synced_counts.setdefault("op12_pdf_agendados", 0)
+                synced_counts["op12_pdf_agendados"] += agendados
+            except Exception as pdf_err:
+                nested.rollback()
+                print(f"[IPASGO PDF] Job {job.id}: falha ao agendar OP12 de PDF ({pdf_err}).")
+
 
 
 # Limite por ciclo do loop de sync: controla o volume transferido por poll e
@@ -2730,6 +2978,7 @@ def _sync_aba_clmf_op1(db: Session, job, agendamentos_data: list, synced_counts:
 
         ag_dicts_to_upsert.append({
             "id_agendamento": int(id_ag),
+            "id_externo": str(int(id_ag)),  # D8 final: espelho do schedule_id na identidade universal
             "id_integrador": 101,  # D8: origem CLMF (espaço W)
             "id_paciente": str(id_paciente),
             "id_unidade": int(id_unidade),

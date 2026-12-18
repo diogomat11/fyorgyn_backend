@@ -635,9 +635,10 @@ class Agendamento(Base):
     __table_args__ = {'extend_existing': True}
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
-    id_agendamento = Column(Integer, primary_key=True, index=True)
+    id = Column(BigInteger, primary_key=True, index=True)  # D8 final: PK = surrogate do HUB
+    id_agendamento = Column(Integer, nullable=True, index=True)  # legado/CLMF (schedule_id INT; extrapolados = surrogate)
+    id_externo = Column(Text, nullable=True)  # identidade no portal: UUID (Evoluir) ou espelho do schedule_id (CLMF); único por (user_id, id_integrador)
     id_integrador = Column(Integer, index=True)  # D8: origem (espaço W); backfill 101 = CLMF
-    id = Column(BigInteger)  # D8: surrogate do HUB (PK continua id_agendamento até consolidar)
     id_paciente = Column(Text)
     id_unidade = Column(Integer)
     id_carteirinha = Column(Integer)
