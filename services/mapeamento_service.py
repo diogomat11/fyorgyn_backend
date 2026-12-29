@@ -25,12 +25,13 @@ from models import (
     Convenio,
     CorpoClinico,
     IntegracaoMapeamento,
+    MotivoFalta,
     Procedimento,
     Unidade,
 )
 from services.normalizacao import normalizar_digits, normalizar_texto
 
-ENTIDADES = ("convenio", "procedimento", "area", "unidade", "profissional", "paciente")
+ENTIDADES = ("convenio", "procedimento", "area", "unidade", "profissional", "paciente", "motivo_falta")
 
 # entidade -> (modelo canônico, campo PK)
 _MAPA_CANONICO = {
@@ -40,6 +41,7 @@ _MAPA_CANONICO = {
     "unidade": (Unidade, "id"),
     "profissional": (CorpoClinico, "id"),
     "paciente": (Carteirinha, "id"),
+    "motivo_falta": (MotivoFalta, "id"),
 }
 
 
@@ -251,6 +253,19 @@ def _auto_match(db: Session, user_id: int, entidade: str, id_externo: str,
             return (None, True)
         return (None, False)
 
+    if entidade == "motivo_falta":
+        # D-E4 (plano Evoluir): auto-match por descrição normalizada no tenant.
+        # Só motivo ATIVO casa — motivo inativo nunca entra automaticamente.
+        if nome_norm:
+            hits = [m for m in db.query(MotivoFalta).filter(MotivoFalta.user_id == user_id).all()
+                    if normalizar_texto(m.descricao) == nome_norm
+                    and (m.status or "Ativo") == "Ativo"]
+            if len(hits) == 1:
+                return ({"id_canonico": hits[0].id, "metodo": "auto"}, False)
+            if len(hits) > 1:
+                return (None, True)
+        return (None, False)
+
     return (None, False)
 
 
@@ -297,6 +312,39 @@ def resolver(db: Session, user_id: int, id_integrador: int, entidade: str, id_ex
     return None
 
 
+def resolver_externo(db: Session, user_id: int, id_integrador: int, entidade: str,
+                     id_externo, nome_externo: Optional[str] = None) -> Optional[int]:
+    """Resolve id_externo → id_canonico para AÇÕES de escrita no portal (D-E4, plano Evoluir).
+
+    Diferença do resolver(): chamado ANTES do POST — sem vínculo ativo devolve None
+    e o chamador converte em 422 orientado (fila do de-para). Na 1ª ocorrência
+    registra pendente pela mesma fila do resolver()."""
+    _validar_entidade(entidade)
+    row = resolver(db, user_id, id_integrador, entidade, id_externo,
+                   nome_externo=nome_externo, registrar_pendente=True)
+    if row is None or row.status != "ativo":
+        return None
+    return row.id_canonico
+
+
+def id_externo_do_canonico(db: Session, user_id: int, id_integrador: int, entidade: str,
+                           id_canonico) -> Optional[str]:
+    """Direção REVERSA (canônico → id_externo) para montar params de escrita (E-22/D-E4).
+
+    A falta no Evoluir pede o UUID do portal; o hub conhece o motivo canônico
+    (motivos_faltas.id) — o vínculo ativo do de-para dá o id_externo. None = sem
+    vínculo ativo (o chamador converte em 422 orientado para a fila)."""
+    _validar_entidade(entidade)
+    row = db.query(IntegracaoMapeamento).filter(
+        IntegracaoMapeamento.user_id == user_id,
+        IntegracaoMapeamento.id_integrador == id_integrador,
+        IntegracaoMapeamento.entidade == entidade,
+        IntegracaoMapeamento.id_canonico == id_canonico,
+        IntegracaoMapeamento.status == "ativo",
+    ).first()
+    return row.id_externo if row else None
+
+
 def vincular(db: Session, id_mapeamento: int, id_canonico: int, metodo: str = "manual",
              observacao: Optional[str] = None) -> IntegracaoMapeamento:
     """Vincula o binding a uma entidade canônica existente (humano decide — fila de revisão)."""
@@ -333,6 +381,11 @@ def criar_e_vincular(db: Session, id_mapeamento: int, nome: str,
         raise HTTPException(
             status_code=400,
             detail="Paciente não é criado por aqui — use o fluxo de carteirinhas."
+        )
+    if entidade == "motivo_falta":
+        raise HTTPException(
+            status_code=400,
+            detail="Motivo de falta não é criado por aqui — cadastre o motivo em motivos_faltas e vincule na fila."
         )
     if entidade == "convenio":
         obj = Convenio(nome=nome, registro_ans=(extra.get("registro_ans") or None))
@@ -452,8 +505,14 @@ def sugestoes(db: Session, mapeamento: IntegracaoMapeamento, limite: int = 10) -
             if nome_norm and normalizar_texto(c.paciente) == nome_norm:
                 _add("canonico_existente", c.id, f"{c.paciente} ({c.carteirinha})", "Nome normalizado exato")
         _add_trgm(db, mapeamento, resultado, _add, nome, limite)
+    elif entidade == "motivo_falta":
+        candidatos = db.query(MotivoFalta).filter(MotivoFalta.user_id == mapeamento.user_id).all()
+        for m in candidatos:
+            if nome_norm and normalizar_texto(m.descricao) == nome_norm:
+                _add("canonico_existente", m.id, m.descricao, "Nome normalizado exato (mesmo tenant)")
+        _add_trgm(db, mapeamento, resultado, _add, nome, limite)
 
-    if len(resultado) < limite and nome_norm and entidade != "paciente":
+    if len(resultado) < limite and nome_norm and entidade not in ("paciente", "motivo_falta"):
         _add("criar_novo", 0, nome, "Criar entidade canônica com este nome")
     return resultado[:limite]
 

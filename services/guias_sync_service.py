@@ -1468,8 +1468,8 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
         unicos.append(it)
 
     pacientes_por_nome = None  # cache lazy: nome normalizado -> carteirinha (fallback v3 sem IDs)
-    convenios_por_nome = None   # cache lazy: nome normalizado -> {id_convenio} dos pacientes do tenant
     nomes_convenios = {}        # cache lazy: id_convenio -> nome
+    convenio_pendentes = 0      # itens sem convênio resolvido no de-para → fila p/ ajuste manual (E-04)
     linhas_por_uid = {}         # garante: o mesmo INSERT nunca carrega chave de conflito duplicada
     for it in unicos:
         uid = str(it.get("id") or "").strip()  # identidade definida no dedupe acima
@@ -1494,6 +1494,13 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
                 cart = db.query(Carteirinha).filter(
                     Carteirinha.id == int(binding_pac.id_canonico)).first()
         nome_pac = it.get("nome_paciente")
+        if cart is None and pac_id:
+            # fallback pelo UUID do portal (Carteirinha.id_paciente — diretriz PO 29/12):
+            # nomes divergentes ("…MOREIRA" vs "ANA BEATRIZ MENDES") e números de
+            # carteirinha com traço ("6671760-09") não casam pelo nome — o id_paciente é exato
+            cart = db.query(Carteirinha).filter(
+                Carteirinha.user_id == job.user_id,
+                Carteirinha.id_paciente == str(pac_id).strip()).first()
         if cart is None and nome_pac:
             if pacientes_por_nome is None:
                 pacientes_por_nome = {}
@@ -1503,21 +1510,12 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             cart = pacientes_por_nome.get(normalizar_texto(nome_pac))
         id_conv = int(binding_conv.id_canonico) if binding_conv else None
         nome_conv = it.get("nome_plano_saude")
-        if id_conv is None and nome_pac:
-            # item sem plano (só na grade): convênio pela carteirinha do paciente
-            if convenios_por_nome is None:
-                convenios_por_nome = {}
-                for c_pac, c_conv in db.query(Carteirinha.paciente, Carteirinha.id_convenio).filter(
-                        Carteirinha.user_id == job.user_id,
-                        Carteirinha.id_convenio.isnot(None)).all():
-                    convenios_por_nome.setdefault(normalizar_texto(c_pac), set()).add(c_conv)
-            do_paciente = convenios_por_nome.get(normalizar_texto(nome_pac)) or set()
-            if len(do_paciente) == 1:  # um único convênio entre as carteirinhas do paciente
-                id_conv = next(iter(do_paciente))
-                if id_conv not in nomes_convenios:
-                    nomes_convenios[id_conv] = db.query(Convenio.nome).filter(
-                        Convenio.id_convenio == id_conv).scalar()
-                nome_conv = nome_conv or nomes_convenios[id_conv]
+        if id_conv is None:
+            # Diretriz do PO (28/12): convênio ausente no de-para = SEMPRE pendente para
+            # ajuste manual na Gestão de Mapeamentos. Nada de inferir pelas carteirinhas
+            # do paciente — a inferência carimbava IPASGO (conv 6) em pacientes de
+            # outros planos e apagava o nome do plano do portal.
+            convenio_pendentes += 1
         # profissional: UUID OU nome (resolver já casa por conselho/cpf/nome)
         prof_id = it.get("profissional_id")
         nome_prof = it.get("nome_profissional")
@@ -1530,7 +1528,7 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             "id_integrador": 100,
             "user_id": job.user_id,
             "id_paciente": str(it.get("paciente_id") or ""),
-            "id_carteirinha": int(binding_pac.id_canonico) if binding_pac else None,
+            "id_carteirinha": int(binding_pac.id_canonico) if binding_pac else (cart.id if cart else None),
             "carteirinha": cart.carteirinha if cart else "",
             "Nome_Paciente": it.get("nome_paciente"),
             "id_convenio": id_conv,
@@ -1690,6 +1688,9 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
         msg += " | grade indisponível: só o que estava em aberto no relatório, nada excluído a mais"
     if contagem.get("nao_interpretados"):
         msg += f" | {contagem['nao_interpretados']} não interpretados"
+    if convenio_pendentes:
+        msg += (f" | {convenio_pendentes} sem convênio no de-para (pendente p/ ajuste manual "
+                "na Gestão de Mapeamentos)")
     if excluidos_qt:
         msg += f" | {excluidos_qt} marcados Excluído (substituídas/reposições/canceladas no portal)"
     if orfaos_qt:
@@ -1762,6 +1763,79 @@ def _sync_evoluir_catalogo(db: Session, job, synced_counts: dict):
     synced_counts["catalogo"] = contagem
 
 
+# status da grade do portal → Status no HUB (mesma semântica da OP9; E-22)
+_EVOLUIR_PORTAL_PARA_HUB = {
+    "nova": "A Confirmar",
+    "preconfirmada": "A Confirmar",
+    "confirmada": "Confirmado",
+    "concluida": "Confirmado",   # com evolucao_registrada — escrita nunca produz 'concluida'
+    "falta": "Falta",
+}
+
+
+def _sync_evoluir_escrita_agenda(db: Session, job, synced_counts: dict) -> None:
+    """E-22 — resultado das OPs de ESCRITA da agenda (OP10/OP11/OP12).
+
+    result_data: {"status": "ok|ok_parcial|erro", "confirmar": bool,
+                  "resultados": [{"id" (PK hub), "ok", "status_antes", "status_depois",
+                                  "ja_estava"?, "portal_id"?, "payload"?, "erro"?}, …],
+                  "contagem": {...}} — o dispatcher pode embrulhar em {"status", "data"}.
+
+    Regras: só itens `ok` EFETIVOS (com `status_depois` — `simulacao` não tem nada a
+    aplicar); filtro por Agendamento.id + tenant + integrador 100 (nunca por
+    id_agendamento); Falta desvincula guia elegível (devolve saldo) e zera
+    evolucao_registrada; falha de consumo → _quarantine_job (padrão da casa)."""
+    from models import Agendamento  # import local: padrão do arquivo
+
+    rd = job.result_data if isinstance(job.result_data, dict) else {}
+    dados = rd.get("data") if isinstance(rd.get("data"), dict) else rd
+    resultados = dados.get("resultados") or []
+    if not resultados:
+        db.add(Log(
+            job_id=job.id, user_id=job.user_id, level="WARN",
+            message="[Evoluir OP escrita] resultado sem 'resultados' — nada a aplicar."
+        ))
+        return
+
+    aplicados, ignorados = [], 0
+    for r in resultados:
+        if not isinstance(r, dict) or not r.get("ok"):
+            continue
+        status_depois = str(r.get("status_depois") or "").lower()
+        if not status_depois:
+            continue  # simulacao (D-E3): resolveu UUID e não escreveu — nada a aplicar
+        novo_status = _EVOLUIR_PORTAL_PARA_HUB.get(status_depois)
+        if not novo_status:
+            ignorados += 1
+            continue
+        ag = db.query(Agendamento).filter(
+            Agendamento.id == r.get("id"),
+            Agendamento.user_id == job.user_id,
+            Agendamento.id_integrador == 100,
+        ).first()
+        if not ag:
+            ignorados += 1
+            continue
+        ag.Status = novo_status
+        ag.execucao_status = "concluido"
+        if novo_status == "Falta":
+            ag.evolucao_registrada = False
+            _unlink_guia_if_eligible(db, ag)  # falta desvincula guia e devolve saldo
+        aplicados.append(f"{ag.id}→{novo_status}")
+
+    db.commit()
+    _trigger_next_workflow_node(db, job)
+    db.add(Log(
+        job_id=job.id, user_id=job.user_id, level="INFO",
+        message=(f"[Evoluir OP escrita] {job.rotina}: {len(aplicados)} aplicado(s) "
+                 f"({', '.join(aplicados[:10])}{'…' if len(aplicados) > 10 else ''}), "
+                 f"{ignorados} ignorado(s), "
+                 f"{sum(1 for r in resultados if isinstance(r, dict) and not r.get('ok'))} erro(s) do worker.")
+    ))
+    synced_counts["escrita_agenda"] = {"aplicados": len(aplicados), "ignorados": ignorados,
+                                       "total": len(resultados)}
+
+
 def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
     """Handler de consumo de resultados do integrador Evoluir.
 
@@ -1775,6 +1849,13 @@ def _consume_evoluir(db: Session, job, synced_counts: dict) -> None:
 
     if "op9" in rotina or "sincronizar_agendamentos" in rotina:
         _sync_evoluir_op9(db, job, synced_counts)
+        return
+
+    if ("op11" in rotina or "registrar_falta" in rotina
+            or "op12" in rotina or "remover_falta" in rotina
+            or "op10" in rotina or "confirmar_agendamento" in rotina):
+        # E-22: escrita na agenda (OP10/OP11/OP12 — E-32/E-42 usam o mesmo consumer)
+        _sync_evoluir_escrita_agenda(db, job, synced_counts)
         return
 
     results_list = _extract_results_list(job.result_data)

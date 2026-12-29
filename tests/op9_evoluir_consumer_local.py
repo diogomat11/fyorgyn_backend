@@ -222,7 +222,8 @@ try:
           r.Status == "Confirmado" and r.evolucao_registrada is False, f"{r.Status}/{r.evolucao_registrada}")
     r = um(f"{P1}|{DIA} 09:00:00|Sala 8B|Prof ZZ")
     check("'concluida' → Confirmado + flag TRUE", r.Status == "Confirmado" and r.evolucao_registrada is True)
-    check("sem plano → convênio pela carteirinha única", r.id_convenio == convs[0], str(r.id_convenio))
+    check("sem plano → sem convênio (fallback de inferir removido — diretriz do PO 28/12)",
+          r.id_convenio is None, str(r.id_convenio))
     r = um(f"{P2}|{DIA} 11:00:00|Sala 8B|Prof ZZ")
     check("'confirmada' sem plano: Confirmado sem flag; 2 convênios → sem convênio (pendente no de-para)",
           r.Status == "Confirmado" and r.evolucao_registrada is False and r.id_convenio is None, str(r.id_convenio))

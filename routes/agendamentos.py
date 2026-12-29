@@ -1565,7 +1565,8 @@ def registrar_falta_portal(
         portal_ids,
         id_paciente=req.id_paciente,
         motivo_mapeado=motivo.id_mapeado,
-        doc_justificativa=req.doc_justificativa
+        doc_justificativa=req.doc_justificativa,
+        motivo_canonico_id=motivo.id  # Evoluir (D-E4): resolve UUID do portal pelo de-para motivo_falta
     )
 
     db.query(Agendamento).filter(Agendamento.id_agendamento.in_(req.agendamento_ids)).update({
