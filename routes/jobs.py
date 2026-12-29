@@ -570,6 +570,37 @@ def create_jobs(
                     detail="Para anexar ou trocar na OP22, informe 'cod_tipo_anexo' (1, 33 ou 72)."
                 )
 
+    # Validação para OP23 do IPASGO (dados da nota fiscal/fatura — leitura)
+    if request.rotina in ['23', 'op23_dados_nota_fatura']:
+        try:
+            p_dict = json.loads(request.params) if request.params else {}
+        except Exception:
+            p_dict = {}
+        if not str(p_dict.get("fatura") or p_dict.get("chave") or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Para criar o job da OP23, informe 'fatura' (chave da fatura no WebPlan, ex. '1915273')."
+            )
+
+    # Validação para OP24 do IPASGO (cancelar guia/solicitação) — DESTRUTIVA:
+    # exige 'guia' e 'confirmar': true; sem confirmar o hub recusa o job
+    # (o worker também simula sem confirmar, mas o job nem deve entrar na fila).
+    if request.rotina in ['24', 'op24_cancelar_guia']:
+        try:
+            p_dict = json.loads(request.params) if request.params else {}
+        except Exception:
+            p_dict = {}
+        if not str(p_dict.get("guia") or p_dict.get("numero_guia") or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Para criar o job da OP24, informe 'guia' (número da guia operadora)."
+            )
+        if p_dict.get("confirmar") is not True:
+            raise HTTPException(
+                status_code=400,
+                detail="OP24 é destrutiva: recrie o job com 'confirmar': true para cancelar a guia no portal."
+            )
+
     # Validação para OP10 do IPASGO (importar recurso de glosa por protocolo)
     if request.rotina in ['10', 'op10_recurso_glosa']:
         try:
@@ -847,7 +878,9 @@ def create_jobs(
             '18', 'op18_conferir_faturamento',
             '19', 'op19_anexar_arquivo_guia',
             '21', 'op21_anexar_recurso_glosa',
-            '22', 'op22_gerenciar_anexo_guia'
+            '22', 'op22_gerenciar_anexo_guia',
+            '23', 'op23_dados_nota_fatura',
+            '24', 'op24_cancelar_guia',
             # OP6/OP7 (rotinas '6'/'7') INATIVAS: endpoints LoadDetalhes e
             # ModificarDetalhe substituídos pelo módulo ConferenciaFaturamento (OPs 17/18).
         ]) or (target_convenio == 100 and request.rotina in [

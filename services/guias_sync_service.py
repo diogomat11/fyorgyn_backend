@@ -2400,6 +2400,9 @@ def _quarantine_job(db: Session, job_id: int, motivo: str) -> None:
 # nem datas (caso guia 26260116 / job 19073).
 ROTINAS_NAO_IMPORTAVEIS = {
     "5", "12", "op5_imprimir_guia", "op12_imprimir_guia",
+    # OP23 (dados da fatura/NF do IPASGO): resultado é consulta financeira —
+    # fica no result_data; importar aqui criaria linha fantasma em base_guias.
+    "23", "op23_dados_nota_fatura",
 }
 
 
