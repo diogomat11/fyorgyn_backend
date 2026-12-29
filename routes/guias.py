@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Header, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks, Header, Response, Body
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -1436,6 +1436,16 @@ def view_guia_anexo(
                 content = f.read()
 
     if content is None:
+        nome_obj = os.path.basename(clean_key)
+        if nome_obj.startswith("guia_") and nome_obj.endswith(".pdf"):
+            # PDF oficial da guia (OP12): ausente até a importação/atualização da guia
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "PDF da guia ainda não armazenado. Importe ou atualize a guia: "
+                    "a OP12 baixa o PDF oficial do portal e o disponibiliza aqui."
+                ),
+            )
         raise HTTPException(status_code=404, detail="Anexo ainda não sincronizado no storage. Atualize a guia para baixar.")
 
     filename = os.path.basename(nome or clean_key).replace('"', "")
@@ -1714,3 +1724,176 @@ def list_relatorios(
         
     relatorios = query.order_by(RelatorioClinico.data.desc(), RelatorioClinico.id.desc()).all()
     return relatorios
+
+
+@router.post("/solicitacoes/cancelar")
+def cancelar_solicitacoes(payload: dict = Body(...), db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Cria jobs OP24 (cancelar guia no portal IPASGO) para as solicitações selecionadas.
+
+    Body: {"ids": [<solicitacoes.id>, ...]} — máx. 100 por chamada. Por
+    solicitação do tenant no convenio 6: status já contém 'Cancelad' →
+    ignorada; com job OP24 pendente/em execução para a mesma guia → ignorada
+    (sem duplicar na fila); senão cria 1 job rotina '24' com confirmar=True
+    (o cancelamento real é feito pelo worker no portal, com o idempotente
+    'ja_cancelada' e a confirmação por re-consulta). O status do hub vira
+    'Cancelado' quando a OP11 encadeada reimporta a solicitação.
+    """
+    import json as _json
+    from dependencies import get_effective_user_id
+    from models import Solicitacao
+
+    uid = get_effective_user_id(current_user)
+    try:
+        ids = [int(x) for x in (payload.get("ids") or []) if str(x).strip()]
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="'ids' deve ser uma lista de ids de solicitações.")
+    if not ids:
+        raise HTTPException(status_code=400, detail="Informe 'ids' (ids das solicitações a cancelar).")
+    if len(ids) > 100:
+        raise HTTPException(status_code=400, detail="Máximo de 100 solicitações por chamada.")
+
+    rows = db.query(Solicitacao).filter(
+        Solicitacao.id.in_(ids), Solicitacao.user_id == uid, Solicitacao.id_convenio == 6
+    ).all()
+    por_id = {r.id: r for r in rows}
+    ignoradas = [{"id": i, "motivo": "não encontrada ou fora do convenio IPASGO"} for i in ids if i not in por_id]
+
+    guias_alvo = {str(r.guia) for r in rows if r.guia}
+    fila = set()
+    if guias_alvo:
+        for j in db.query(Job).filter(
+                Job.user_id == uid, Job.id_convenio == 6,
+                Job.rotina.in_(["24", "op24_cancelar_guia"]),
+                Job.status.in_(["pending", "processing"])).all():
+            try:
+                g = (_json.loads(j.params) or {}).get("guia") if isinstance(j.params, (str, dict)) else None
+                if isinstance(j.params, dict):
+                    g = j.params.get("guia")
+            except Exception:
+                g = None
+            if g:
+                fila.add(str(g))
+
+    job_ids, criados, ja_canceladas, ja_na_fila = [], 0, 0, 0
+    for r in rows:
+        status = (r.status_solicitacao or "").lower()
+        if "cancelad" in status:
+            ja_canceladas += 1
+            ignoradas.append({"id": r.id, "motivo": f"já está '{r.status_solicitacao}'"})
+            continue
+        if str(r.guia) in fila:
+            ja_na_fila += 1
+            ignoradas.append({"id": r.id, "motivo": "cancelamento já está na fila"})
+            continue
+        job = Job(
+            id_convenio=6, rotina="24", status="pending", user_id=uid,
+            params=_json.dumps({
+                "guia": str(r.guia or ""),
+                "guia_prestador": (str(r.guia_prestador) if r.guia_prestador else None),
+                "confirmar": True,
+                "solicitacao_id": r.id,
+            }),
+        )
+        db.add(job)
+        db.flush()
+        job_ids.append(job.id)
+        criados += 1
+
+    db.commit()
+    try:
+        from cache import cache
+        cache.invalidate_tenant(uid)
+    except Exception:
+        pass
+    return {"criados": criados, "ja_canceladas": ja_canceladas, "ja_na_fila": ja_na_fila,
+            "job_ids": job_ids, "ignoradas": ignoradas}
+
+
+@router.post("/autorizadas/cancelar")
+def cancelar_guias_autorizadas(payload: dict = Body(...), db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Cria jobs OP24 (cancelar guia no portal IPASGO) para guias da aba Autorizadas.
+
+    Body: {"ids": [<base_guias.id>, ...]} — máx. 100. RESTRIÇÃO do produto: só
+    guias que JÁ POSSUEM alguma execução (agendamento Confirmado/Faturado/
+    'Faturamento Solicitado' vinculado pelo numero_guia — o mesmo critério da
+    coluna 'Realizadas' da aba). Sem execução → ignorada. Status já 'Cancelad'
+    → ignorada; com job OP24 pendente/em execução para a mesma guia →
+    ignorada. O portal pode recusar (ex.: guia em lote faturado) — o job fica
+    com erro e a guia segue intacta.
+    """
+    import json as _json
+    from dependencies import get_effective_user_id
+    from models import BaseGuia, Agendamento
+
+    uid = get_effective_user_id(current_user)
+    try:
+        ids = [int(x) for x in (payload.get("ids") or []) if str(x).strip()]
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="'ids' deve ser uma lista de ids de base_guias.")
+    if not ids:
+        raise HTTPException(status_code=400, detail="Informe 'ids' (ids das guias a cancelar).")
+    if len(ids) > 100:
+        raise HTTPException(status_code=400, detail="Máximo de 100 guias por chamada.")
+
+    rows = db.query(BaseGuia).filter(
+        BaseGuia.id.in_(ids), BaseGuia.user_id == uid, BaseGuia.id_convenio == 6
+    ).all()
+    por_id = {r.id: r for r in rows}
+    ignoradas = [{"id": i, "motivo": "não encontrada ou fora do convenio IPASGO"} for i in ids if i not in por_id]
+
+    guias_alvo = {str(r.guia) for r in rows if r.guia}
+    fila = set()
+    if guias_alvo:
+        for j in db.query(Job).filter(
+                Job.user_id == uid, Job.id_convenio == 6,
+                Job.rotina.in_(["24", "op24_cancelar_guia"]),
+                Job.status.in_(["pending", "processing"])).all():
+            try:
+                g = j.params.get("guia") if isinstance(j.params, dict) else (_json.loads(j.params) or {}).get("guia")
+            except Exception:
+                g = None
+            if g:
+                fila.add(str(g))
+
+    job_ids, criados, ja_canceladas, ja_na_fila, sem_execucao = [], 0, 0, 0, 0
+    for r in rows:
+        status = (r.status_guia or "").lower()
+        if "cancelad" in status:
+            ja_canceladas += 1
+            ignoradas.append({"id": r.id, "motivo": f"já está '{r.status_guia}'"})
+            continue
+        if str(r.guia) in fila:
+            ja_na_fila += 1
+            ignoradas.append({"id": r.id, "motivo": "cancelamento já está na fila"})
+            continue
+        q_exec = db.query(func.count(Agendamento.id)).filter(
+            Agendamento.user_id == uid,
+            Agendamento.numero_guia == str(r.guia),
+            Agendamento.Status.in_(("Confirmado", "Faturado", "Faturamento Solicitado")),
+        ).scalar()
+        if not q_exec:
+            sem_execucao += 1
+            ignoradas.append({"id": r.id, "motivo": "sem execução (regra: só guia com execução é cancelável aqui)"})
+            continue
+        job = Job(
+            id_convenio=6, rotina="24", status="pending", user_id=uid,
+            params=_json.dumps({
+                "guia": str(r.guia or ""),
+                "guia_prestador": (str(r.guia_prestador) if r.guia_prestador else None),
+                "confirmar": True,
+                "base_guia_id": r.id,
+            }),
+        )
+        db.add(job)
+        db.flush()
+        job_ids.append(job.id)
+        criados += 1
+
+    db.commit()
+    try:
+        from cache import cache
+        cache.invalidate_tenant(uid)
+    except Exception:
+        pass
+    return {"criados": criados, "ja_canceladas": ja_canceladas, "ja_na_fila": ja_na_fila,
+            "sem_execucao": sem_execucao, "job_ids": job_ids, "ignoradas": ignoradas}
