@@ -96,7 +96,17 @@ def list_convenios_active_in_range(
         except Exception: pass
 
     results = query.all()
-    convs = [{"id_convenio": cid, "nome": cnome or f"Convênio #{cid}"} for cid, cnome in results if cid]
+    # Dedupe por id_convenio (E-60/G-5b): o mesmo convênio aparece com grafias
+    # diferentes nas linhas (ex.: 'IPASGO' e 'Ipasgo' vindas de syncs distintos) —
+    # fica a grafia mais frequente no período.
+    from collections import Counter
+    por_conv = {}
+    for cid, cnome in results:
+        if cid is None:
+            continue  # linhas sem convênio não alimentam o filtro (pendentes no de-para)
+        por_conv.setdefault(cid, Counter())[cnome or f"Convênio #{cid}"] += 1
+    convs = [{"id_convenio": cid, "nome": nomes.most_common(1)[0][0]}
+             for cid, nomes in sorted(por_conv.items())]
     if not convs:
         all_c = db.query(Convenio).all()
         return [{"id_convenio": c.id_convenio, "nome": c.nome} for c in all_c]

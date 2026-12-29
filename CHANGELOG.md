@@ -2,6 +2,24 @@
 
 > **Nota de caminhos:** este documento vive no repo `backend/` (workspace `Agenda_hub_MultiConv` tem 4 repos irmãos). Caminhos como `Local_worker/…` e `frontend/…` são relativos à raiz do workspace, um nível acima do repo.
 
+## [2026-12-29] — IPASGO: OP25 Reapresentar guia negada/cancelada (ícone no frontend com justificativa; gera NOVA guia no portal)
+
+- **Pedido**: reapresentação de guia (HAR `Reapresentar_solicitacao_ipasgo.har`, 29/12) válida para guias **negadas ou canceladas** — ícone com tooltip no frontend que abre campo de observação (justificativa); ao enviar, cria 1 job da OP e devolve os dados da OP11 da guia no JSON do resultado, **sem criar job de OP1** (tudo via requisição JSON, sem browser).
+- **Worker** (`6-ipasgo`): nova `op25_reapresentar_guia.py` — bootstrap/OP11-chain reaproveitados da OP24; `Localizar` → valida `Situacao` Negad/Cancelad → `GET /ReapresentacaoGuia/GetProcedimentosToReapresentacao?param=<base64>{"NumeroGuiaOperadora","NumeroGuiaPrestador","TipoGuia"}` → monta payload fiel ao HAR (Quantidade←quantidadeSolicitada, Valor←valorUnitario, Tabela←tipoDeTabelaTiss, motivoReapresentacao=1, cancelarGuiaOriginal=false) → `POST /ReapresentacaoGuia/ReapresentarGuia` → `IsValid=true`+`Status=1` devolve a **NOVA guia** (NumGuiaOperadora/Prestador) → encadeia **OP11 da guia original E da nova** (falha de sync não invalida). Sem `confirmar` → simulação com o payload pronto. Métodos novos no `WebPlanClient` (`get_procedimentos_reapresentacao`, `reapresentar_guia`); rotina `"25"`/`op25_reapresentar_guia` no `op_map` do scraper.
+- **Hub** (`routes/guias.py`): `POST /api/guias/reapresentar` — Body `{"aba":"solicitacoes"|"autorizadas","ids":[…],"observacao":"…"}` (máx. 100): só convenio 6; status precisa conter Negad/Cancelad; observação obrigatória (≤4000); dedupe por job OP25 pendente/em execução da mesma guia; job `rotina="25"` com `confirmar:true` e `solicitacao_id`/`base_guia_id`. Dispatcher normaliza `op11_data` → import genérico grava em `base_guias` (mesmo caminho OP15/OP22/OP24).
+- **Frontend** (`BaseGuias.jsx` + novo `ReapresentarGuiaCell.jsx`): ícone **RotateCcw** com tooltip nas duas abas para IPASGO negada/cancelada; clique abre popover (portal em document.body, mesma mecânica da SolicitacaoObservacoesCell) com textarea de justificativa; Enviar chama o endpoint e o polling atualiza a lista.
+- **Catálogo**: migration `0143_reapresentar_guia.sql` + `scripts/apply_migration_0143.py` (seeds `worker.integrador_operacoes`, `public.integrador_operacoes`, `convenio_operacoes`; dispatch do conv. 6 não depende do seed — guard de catálogo é só para integradores de agendamento). **Não aplicada ainda** (produção).
+- **Verificação**: 7 unitários offline OK (`Local_worker/tests/test_op25_reapresentar_guia_unit.py` — stubs de scraper/client contra os valores do HAR: mapeamento do payload, parse Key/Value, nova guia, guards de elegibilidade/observação, simulação sem POST, chain OP11 ×2); `py_compile` worker+backend ok; vite build verde. Doc do fluxo: `Local_worker/docs/fluxos/6-ipasgo/op25_reapresentar_guia.md`.
+- **Pendências**: aplicar migration 0143 na produção; QA ao vivo com uma guia negada real (simulação → `confirmar`).
+
+## [2026-12-29] — CAESAN: importação trocava dia/mês da `data_atendimento` (pd.to_datetime sem dayfirst)
+
+- **Pedido**: jobs do CSV de hoje (dd/mm/aaaa) chegaram ao portal CAESAN com **01/04/2026** no lugar de **04/01/2026**.
+- **Causa**: `fmt_data` em `_import_caesan_sync` (`routes/jobs.py`) usava `pd.to_datetime(val)` sem `dayfirst` — `pd` lê `04/01/2026` como **1º de abril** (padrão US) e devolvia `01/04/2026`, que ia no job. O `aaaa-mm-dd` visto no portal é o contrato normal do `input[type=date]` na OP1 (dd/mm/aaaa → ISO) — não era o bug. Datas com dia ≤ 12 trocavam silenciosamente; dia > 12 o pandas já caía em day-first (por isso nem toda linha falhava). O guard de data passada da strategy não pega o caso: a data trocada cai no futuro em relação ao dia da importação.
+- **Correção**: parse explícito day-first (`%d/%m/%Y`, `%d/%m/%y`, ISO, `%d-%m-%Y`) + fallback `pd.to_datetime(dayfirst=True)`; mesma correção em `format_excel_date` do import Fature (mesma classe de bug latente para strings dd/mm/aaaa).
+- **Verificação**: casos de teste inline (04/01/2026→04/01/2026; ISO de célula xlsx `2027-01-04`→`04/01/2027`; `13/01/2027` idem; vazios/`nan`→''). `py_compile` ok.
+- **Atenção**: jobs já importados com a data trocada têm o parâmetro gravado errado — re-importar o CSV (ou corrigir o job) para as linhas afetadas.
+
 ## [2026-12-29] — Evoluir (100): OPs de escrita da agenda (OP10/OP11/OP12) + correção de vínculo IPASGO
 
 **Pedido:** paridade de domínio com o CLMF na agenda (plano_evoluir_implantacao_ops.md, backlog E2–E4 do plano de integradores §12.2) e correção de pacientes não-IPASGO exibidos como IPASGO.
@@ -15,6 +33,8 @@
 - OP10 `confirmar_agendamento` (duas ações: confirmar; `remover=true` desfaz), OP11 `registrar_falta` (motivo pelo de-para `motivo_falta` — sem vínculo → 422), OP12 `remover_falta`. Mecânica comum: identidade pela chave completa do agendamento (sem UUID), re-leitura antes/depois, simulação sem `confirmar`, 401 → login+retry, recusa → erro no item.
 - Estratégia `EvoluirStrategy` ganha os 3 métodos; consumer único `_sync_evoluir_escrita_agenda` (só itens ok efetivos; Falta desvincula guia e devolve saldo); seeds via script (`seed_op1{0,1,2}_evoluir.py`, ativo=false → ativação por `--ativar`); E-50 gating por linha por `id_integrador` com fallback ao convênio (PipelineAgendamentos).
 - Limpeza: receptor `chunk_op9` (V2) removido do webhook; docs (matriz/runbook/fluxos) alinhadas à onda 2 implantada.
+- OP9 V5.2: itens sem plano (grade não o traz; relatório só lista 'em aberto') recebem `nome_plano_saude`/`plano_saude_id` pelo detalhe `/api/agenda/{uuid}` (limite 200/job) — sem isso Confirmadas ficavam sem convênio (causa de 'confirmados = 0' e da alternância Ipasgo/—).
+- `GET /convenios/active-in-range` deduplica por id_convenio (grafia mais frequente) — corrigia 'IPASGO duas vezes' no filtro.
 
 **Verificação:** pytest 387 passed (+18 novos: convenio de-para, escrita, estratégias) · consumer OP9 LOCAL TUDO OK · unitários de worker op9 (81) / op10 / op11 / op12 TUDO OK · capturas ao vivo dos endpoints de escrita no agendamento fictício (`Local_worker/docs/fluxos/100-evoluir/mapa_agenda_escrita_2026-12.md`) · build frontend verde.
 
