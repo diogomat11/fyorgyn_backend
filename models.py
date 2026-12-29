@@ -662,6 +662,7 @@ class Agendamento(Base):
     data_update = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     Status = Column(Text, nullable=False, default="A Confirmar")
     execucao_status = Column(Text, default="pendente")
+    evolucao_registrada = Column(Boolean, nullable=False, default=False, server_default=text("false"))  # OP9 Evoluir (0141): Concluído no portal = Confirmado + já evoluído
 
 class FaturamentoLote(Base):
     __tablename__ = "faturamento_lotes"

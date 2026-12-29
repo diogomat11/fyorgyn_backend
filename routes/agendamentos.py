@@ -350,14 +350,31 @@ def list_agendamentos(
     # Pre-fetch unidades for name mapping
     unidades_map = {u.id_unidade: u.nome for u in db.query(Unidade).all()}
     
-    join_cond = (Agendamento.numero_guia == bg.guia)
+    # Um registro da guia por agendamento (o de menor id), em subconsultas escalares: o
+    # OUTER JOIN direto com base_guias repetia a linha do agendamento para cada registro
+    # da guia (guias com 2+ linhas na base)
+    cond_base = (bg.guia == Agendamento.numero_guia)
     if not current_user.is_admin:
-        join_cond = join_cond & (bg.user_id == target_user_id)
+        cond_base = cond_base & (bg.user_id == target_user_id)
+    saldo_guia = (
+        db.query(bg.saldo).filter(cond_base).order_by(bg.id).limit(1)
+        .correlate(Agendamento).scalar_subquery()
+    )
+    captura_guia = (
+        db.query(bg.timestamp_captura).filter(cond_base).order_by(bg.id).limit(1)
+        .correlate(Agendamento).scalar_subquery()
+    )
+    # guia do agendamento cadastrada na base do MESMO tenant
+    guia_cadastrada = (
+        db.query(BaseGuia.id)
+        .filter(BaseGuia.guia == Agendamento.numero_guia, BaseGuia.user_id == Agendamento.user_id)
+        .exists()
+    )
 
     query_filters = query.whereclause.clauses if hasattr(query.whereclause, 'clauses') else [query.whereclause] if query.whereclause is not None else []
     agendamentos = (
-        db.query(Agendamento, bg.saldo.label("saldo_guia"), bg.timestamp_captura.label("timestamp_captura"))
-        .outerjoin(bg, join_cond)
+        db.query(Agendamento, saldo_guia.label("saldo_guia"), captura_guia.label("timestamp_captura"),
+                 guia_cadastrada.label("guia_cadastrada"))
         .filter(*query_filters)
         .order_by(Agendamento.data.desc().nulls_last(), Agendamento.hora_inicio.desc().nulls_last())
         .limit(limit)
@@ -367,10 +384,11 @@ def list_agendamentos(
     
     # Format the response map
     data = []
-    for ag, saldo, ts_cap in agendamentos:
+    for ag, saldo, ts_cap, guia_ok in agendamentos:
         dic = {c.name: getattr(ag, c.name) for c in ag.__table__.columns}
         dic["saldo_guia"] = saldo
         dic["timestamp_captura"] = ts_cap
+        dic["guia_cadastrada"] = bool(guia_ok)  # guia importada que não está na base: frontend sinaliza
         dic["nome_unidade"] = unidades_map.get(ag.id_unidade) if ag.id_unidade else None
         data.append(dic)
         

@@ -686,7 +686,15 @@ def update_carteirinha(carteirinha_id: int, item: dict = Body(...), db: Session 
     if 'validade_carteirinha' in item:
         cart.validade_carteirinha = _parse_optional_date(item.get('validade_carteirinha'))
     if 'id_convenio' in item and item['id_convenio']:
-        cart.id_convenio = item['id_convenio']
+        novo_conv = int(item['id_convenio'])
+        if novo_conv != cart.id_convenio:
+            # mesma regra de permissão da listagem: sub-usuário não pode mover a
+            # carteirinha para um convênio que não gerencia
+            from dependencies import get_allowed_convenio_ids
+            permitidos = get_allowed_convenio_ids(user)
+            if permitidos and novo_conv not in permitidos:
+                raise HTTPException(status_code=403, detail="Sem permissão para este convênio.")
+        cart.id_convenio = novo_conv
     if 'status' in item:
         cart.status = item['status']
 

@@ -353,10 +353,28 @@ def _unlink_guia_if_eligible(db: Session, agendamento):
     base_guia = db.query(BaseGuia).filter(
         BaseGuia.guia == numero_guia,
         BaseGuia.user_id == agendamento.user_id
-    ).first()
+    ).order_by(BaseGuia.id).first()  # mesma linha que o débito (_descontar_saldo_guia) mexeu
 
     if base_guia:
         base_guia.saldo = (base_guia.saldo or 0) + 1
+
+
+def _descontar_saldo_guia(db: Session, agendamento, numero_guia: str):
+    """
+    Contraparte do vínculo que vem de FORA do hub (sincronia do Evoluir, OP9): o
+    agendamento passou a usar a guia, então a guia do tenant devolve -1 no saldo —
+    espelho exato do _unlink_guia_if_eligible (+1), para o saldo não mudar só numa
+    ponta. Guia que não está na base não tem saldo a descontar (o frontend a
+    sinaliza como não cadastrada).
+    """
+    from models import BaseGuia
+    base_guia = db.query(BaseGuia).filter(
+        BaseGuia.guia == numero_guia,
+        BaseGuia.user_id == agendamento.user_id
+    ).order_by(BaseGuia.id).first()
+
+    if base_guia:
+        base_guia.saldo = (base_guia.saldo or 0) - 1
 
 
 def _normalize_status(status_raw, id_convenio: int, item: dict) -> str:
@@ -1315,43 +1333,62 @@ def _resolve_job_integrador(db: Session, job):
     return row[0] if row and row[0] else None
 
 
+# Status do hub que uma exclusão por AUSÊNCIA da grade não mexe (a guia já está em
+# faturamento). Substituída/reposição/cancelada no portal é informação explícita do
+# portal e vira Excluído mesmo assim (_unlink_guia_if_eligible protege lote enviado/fechado).
+_STATUS_PROTEGIDOS_ORFAO = ("Excluído", "Faturado", "Faturamento Solicitado")
+
+
 def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
     """OP9 Evoluir (onda 2, DEV-11): upserta a grade da agenda via de-para (D8/0140).
 
-    Identidade: id_externo = UUID do portal, único por (user_id, id_integrador).
+    Identidade: id_externo = id do item OU chave composta nome|data|sala|profissional
+    (texto do portal), único por (user_id, id_integrador). Item cuja chave, com o
+    texto normalizado, é a de uma linha já gravada reusa a chave gravada: caixa ou
+    acento diferente entre relatório e grade não duplica a linha.
     Entidades resolvidas pelo mapeamento_service com as chaves universais do portal
     (plano_saude_id, paciente_id, profissional_id). Placeholder tolerante (§5.4):
-    agendamento sempre salvo; pendências ficam na fila do de-para."""
+    agendamento sempre salvo; pendências ficam na fila do de-para.
+    Itens sem plano (a grade não o traz) fecham o convênio pela carteirinha quando o
+    paciente tem um único; com vários fica sem convênio (pendente no de-para).
+    Status (V5: o status vem da grade do portal — é a legenda da Agenda):
+      nova / pré-confirmada → A Confirmar | confirmada → Confirmado
+      concluida → Confirmado + evolucao_registrada = TRUE (0141) | falta → Falta
+    Substituída, reposição (marcador) e cancelada não entram: a linha já gravada
+    vira Excluído (convenção do CLMF), sem criar linha nova. Linha do portal que
+    sumiu da grade dentro da janela também vira Excluído — só quando a grade foi
+    lida inteira (payload com `grade_na_janela`); no fallback só-relatório nada é
+    excluído a mais. A duplicata do mesmo atendimento gravada com outro texto por
+    sincronias antigas (relatório × grade) sai no mesmo passo: só a linha canônica
+    é atualizada, a outra vira Excluído.
+    Tipo_atendimento é do hub (a grade não o traz): a sincronia não o apaga.
+    Guia (V5.1): o worker lê no portal, por ITEM de procedimento, a guia de cada
+    atendimento (Pré-Faturamento + detalhe). Item do payload com a chave
+    `numero_guia` é autoritativo: número → agendamentos.numero_guia, descontando 1
+    do saldo da guia na base_guias do tenant (o que o vínculo por trigger faz);
+    '' → o portal não tem guia, e a guia que o hub tinha é desvinculada com o saldo
+    de volta (mesma regra da Falta); sem a chave → sem informação, o hub não mexe.
+    Falta fica sem guia (regra do hub) mesmo que o portal liste uma. Atendimento
+    com mais de um procedimento vem com `guias_itens` (uma guia por item, na ordem
+    do portal): em numero_guia só cabe a 1ª — os itens ficam no payload do job até
+    a agendamento_itens existir (plano TISS §0.3)."""
     from sqlalchemy import text as sa_text
     from sqlalchemy.dialects.postgresql import insert as pg_insert
-    from sqlalchemy import func
+    from sqlalchemy import func, case
     from datetime import datetime as _dt
 
     from services import mapeamento_service
-    from models import Agendamento, Carteirinha
+    from services.normalizacao import normalizar_texto
+    from models import Agendamento, BaseGuia, Carteirinha, Convenio
 
     rd = job.result_data if isinstance(job.result_data, dict) else {}
-    itens = rd.get("agendamentos") or (rd.get("data") or {}).get("agendamentos") or []
-    if not itens:
-        db.add(Log(
-            job_id=job.id, user_id=job.user_id, level="WARN",
-            message="[Evoluir OP9] resultado sem 'agendamentos' — nada importado."
-        ))
-        return
-
-    # dedupe por identidade: id do detalhe OU composto estável do relatório v3
-    vistos, unicos = set(), []
-    for it in itens:
-        if not isinstance(it, dict):
-            continue
-        uid = str(it.get("id") or "").strip() or "|".join(
-            str(it.get(k) or "") for k in ("nome_paciente", "data", "sala", "nome_profissional")
-        )
-        if not uid.strip("|") or uid in vistos:
-            continue
-        vistos.add(uid)
-        it["id"] = uid  # identidade única usada como id_externo no upsert
-        unicos.append(it)
+    # envelope do dispatcher: {"status", "data": {...}}; chunks antigos trazem o payload na raiz
+    inner = rd.get("data") if isinstance(rd.get("data"), dict) else {}
+    itens = rd.get("agendamentos") or inner.get("agendamentos") or []
+    janela = rd.get("janela") if isinstance(rd.get("janela"), dict) else (inner.get("janela") or {})
+    contagem = rd.get("contagem") if isinstance(rd.get("contagem"), dict) else (inner.get("contagem") or {})
+    indicadores = rd.get("indicadores") if isinstance(rd.get("indicadores"), dict) \
+        else (inner.get("indicadores") or {})
 
     def _parse_dt(v):
         if isinstance(v, str) and v:
@@ -1362,20 +1399,81 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
                     continue
         return None
 
-    def _status_hub(it):
-        st = str(it.get("status") or "").lower()
-        if "falta" in st:
-            return "Falta"
-        if st in ("concluida", "realizada") or it.get("confirmed_at"):
-            return "Confirmado"
-        return "A Confirmar"
+    def _chave_de(it):
+        return "|".join(str(it.get(k) or "") for k in ("nome_paciente", "data", "sala", "nome_profissional"))
 
-    linhas_por_uid = {}  # garante: o mesmo INSERT nunca carrega chave de conflito duplicada
-    from services.normalizacao import normalizar_texto
+    def _status_hub(it):
+        """(Status do HUB, evolucao_registrada) a partir do status da grade do portal.
+
+        No Evoluir, quando o agendamento recebe registro de evolução o status vai
+        de Confirmado para Concluído. Para o HUB os dois são 'Confirmado' — o que
+        muda é o flag de já evoluído (0141)."""
+        st = normalizar_texto(it.get("status")).lower()
+        if "falta" in st:
+            return "Falta", False
+        if "conclu" in st:  # concluida / concluido / Concluído
+            return "Confirmado", True
+        if st in ("realizada", "realizado") or st.startswith("confirmad") or it.get("confirmed_at"):
+            return "Confirmado", False
+        return "A Confirmar", False  # nova / pré-confirmada
+
+    ini, fim = _parse_dt(janela.get("data_inicio")), _parse_dt(janela.get("data_fim"))
+    grade_na_janela = contagem.get("grade_na_janela")
+    # grade lida inteira: só ela autoriza a exclusão por ausência. Grade vazia com
+    # linha em aberto no relatório é grade quebrada, não agenda vazia → não exclui.
+    grade_completa = isinstance(grade_na_janela, int) and (grade_na_janela > 0 or not contagem.get("relatorio"))
+
+    if not itens and not grade_completa:
+        db.add(Log(
+            job_id=job.id, user_id=job.user_id, level="WARN",
+            message="[Evoluir OP9] resultado sem 'agendamentos' — nada importado."
+        ))
+        return
+
+    # linhas do portal já gravadas na janela: dão a chave canônica (texto já gravado)
+    # e, quando a grade foi lida inteira, dizem o que sumiu do portal
+    existentes = []
+    if ini and fim and grade_completa:
+        existentes = db.query(Agendamento.id, Agendamento.id_externo, Agendamento.Status).filter(
+            Agendamento.user_id == job.user_id,
+            Agendamento.id_integrador == 100,
+            Agendamento.id_externo.isnot(None),
+            Agendamento.data >= ini.date(),
+            Agendamento.data <= fim.date(),
+        ).order_by(Agendamento.id).all()
+    por_chave_norm, status_por_chave_norm = {}, {}
+    for _id, ext, st in existentes:
+        k = normalizar_texto(ext)
+        if k and (k not in por_chave_norm
+                  or (status_por_chave_norm[k] == "Excluído" and st != "Excluído")):
+            por_chave_norm[k] = ext
+            status_por_chave_norm[k] = st
+
+    # dedupe por identidade: id do item OU composto nome|data|sala|profissional
+    vistos, unicos = set(), []
+    for it in itens:
+        if not isinstance(it, dict):
+            continue
+        uid = str(it.get("id") or "").strip() or _chave_de(it)
+        if not uid.strip("|"):
+            continue
+        st_portal = normalizar_texto(it.get("status")).lower()
+        if "cancel" in st_portal or "substitu" in st_portal or "reposic" in st_portal:
+            continue  # morto no portal: só pela lista `excluidos` (marca Excluído o que já existe)
+        uid = por_chave_norm.get(normalizar_texto(uid), uid)  # mesma linha com outro texto: mesma chave
+        if uid in vistos:
+            continue
+        vistos.add(uid)
+        it["id"] = uid  # identidade única usada como id_externo no upsert
+        unicos.append(it)
+
     pacientes_por_nome = None  # cache lazy: nome normalizado -> carteirinha (fallback v3 sem IDs)
+    convenios_por_nome = None   # cache lazy: nome normalizado -> {id_convenio} dos pacientes do tenant
+    nomes_convenios = {}        # cache lazy: id_convenio -> nome
+    linhas_por_uid = {}         # garante: o mesmo INSERT nunca carrega chave de conflito duplicada
     for it in unicos:
         uid = str(it.get("id") or "").strip()  # identidade definida no dedupe acima
-        status_hub = _status_hub(it)
+        status_hub, evolucao = _status_hub(it)
         data_val = _parse_dt(it.get("data"))
         # convenio: UUID do detalhe OU nome do plano (relatório v3) — binding por nome
         plano_id = it.get("plano_saude_id")
@@ -1403,6 +1501,23 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
                     if c.paciente:
                         pacientes_por_nome.setdefault(normalizar_texto(c.paciente), c)
             cart = pacientes_por_nome.get(normalizar_texto(nome_pac))
+        id_conv = int(binding_conv.id_canonico) if binding_conv else None
+        nome_conv = it.get("nome_plano_saude")
+        if id_conv is None and nome_pac:
+            # item sem plano (só na grade): convênio pela carteirinha do paciente
+            if convenios_por_nome is None:
+                convenios_por_nome = {}
+                for c_pac, c_conv in db.query(Carteirinha.paciente, Carteirinha.id_convenio).filter(
+                        Carteirinha.user_id == job.user_id,
+                        Carteirinha.id_convenio.isnot(None)).all():
+                    convenios_por_nome.setdefault(normalizar_texto(c_pac), set()).add(c_conv)
+            do_paciente = convenios_por_nome.get(normalizar_texto(nome_pac)) or set()
+            if len(do_paciente) == 1:  # um único convênio entre as carteirinhas do paciente
+                id_conv = next(iter(do_paciente))
+                if id_conv not in nomes_convenios:
+                    nomes_convenios[id_conv] = db.query(Convenio.nome).filter(
+                        Convenio.id_convenio == id_conv).scalar()
+                nome_conv = nome_conv or nomes_convenios[id_conv]
         # profissional: UUID OU nome (resolver já casa por conselho/cpf/nome)
         prof_id = it.get("profissional_id")
         nome_prof = it.get("nome_profissional")
@@ -1418,21 +1533,20 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             "id_carteirinha": int(binding_pac.id_canonico) if binding_pac else None,
             "carteirinha": cart.carteirinha if cart else "",
             "Nome_Paciente": it.get("nome_paciente"),
-            "id_convenio": int(binding_conv.id_canonico) if binding_conv else None,
-            "nome_convenio": it.get("nome_plano_saude"),
+            "id_convenio": id_conv,
+            "nome_convenio": nome_conv,
             "data": data_val.date() if data_val else None,
             "hora_inicio": data_val.time() if data_val else None,
             "sala": it.get("sala"),
             "Id_profissional": str(it.get("profissional_id") or ""),
             "Nome_profissional": it.get("nome_profissional"),
             "Tipo_atendimento": it.get("especialidade"),
-            "numero_guia": it.get("numero_guia"),
+            "numero_guia": None,  # a guia do portal entra no passo seguinte, junto com o débito do saldo
             "Status": status_hub,
+            "evolucao_registrada": evolucao,
         }
 
-    # linhas duplicadas no relatório (mesma paciente+data+sala+profissional, ex.:
-    # 'Nova' e 'Reposição' do mesmo slot) são o MESMO agendamento para o HUB —
-    # mantém a última (status mais recente).
+    # 1 linha por chave: a mesma chave completa repetida na grade é o MESMO agendamento
     linhas = list(linhas_por_uid.values())
 
     if linhas:
@@ -1448,9 +1562,10 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             "sala": stmt.excluded.sala,
             "Id_profissional": stmt.excluded.Id_profissional,
             "Nome_profissional": stmt.excluded.Nome_profissional,
-            "Tipo_atendimento": stmt.excluded.Tipo_atendimento,
-            "numero_guia": stmt.excluded.numero_guia,
+            # a grade não traz o tipo: fica o que o hub já tem (tipo editado)
+            "Tipo_atendimento": func.coalesce(stmt.excluded.Tipo_atendimento, Agendamento.Tipo_atendimento),
             "Status": stmt.excluded.Status,
+            "evolucao_registrada": stmt.excluded.evolucao_registrada,
             "data_update": func.now(),
         }
         stmt = stmt.on_conflict_do_update(
@@ -1464,11 +1579,162 @@ def _sync_evoluir_op9(db: Session, job, synced_counts: dict):
             "WHERE id_integrador = 100 AND id_agendamento IS NULL"))
         synced_counts["inserted"] += len(linhas)
 
-    janela = rd.get("janela") or {}
+    # ── guia do portal (V5.1): a chave `numero_guia` do item é autoritativa ──────────
+    # número → vincula (saldo -1) | '' → desvincula a que o hub tinha (saldo +1) |
+    # sem a chave → não mexe. Falta fica sem guia (regra do hub).
+    alvo_guia, varios_proc = {}, 0
+    for it in unicos:
+        if it.get("guias_itens"):  # mais de um procedimento: uma guia por item
+            varios_proc += 1
+        if "numero_guia" in it:
+            # Falta fica sem guia (regra do hub), mesmo que o portal liste uma
+            alvo_guia[str(it.get("id") or "").strip()] = (
+                "" if _status_hub(it)[0] == "Falta" else str(it.get("numero_guia") or "").strip())
+    guia_qt = {"vinculadas": 0, "trocadas": 0, "removidas": 0, "mantidas": 0}
+    if alvo_guia:
+        uids = list(alvo_guia)
+        for i in range(0, len(uids), 500):
+            for ag in db.query(Agendamento).filter(
+                    Agendamento.user_id == job.user_id,
+                    Agendamento.id_integrador == 100,
+                    Agendamento.id_externo.in_(uids[i:i + 500]),
+            ).populate_existing().all():  # relê a linha: numero_guia pode ter mudado fora desta sessão
+                novo = alvo_guia.get(ag.id_externo, "")
+                atual = str(ag.numero_guia or "").strip()
+                if novo == atual:
+                    continue
+                if atual:
+                    _unlink_guia_if_eligible(db, ag)  # devolve o saldo (+1), como na Falta
+                    if ag.numero_guia:  # lote enviado/fechado: a guia que o hub tem fica
+                        guia_qt["mantidas"] += 1
+                        continue
+                if novo:
+                    ag.numero_guia = novo
+                    _descontar_saldo_guia(db, ag, novo)
+                    guia_qt["trocadas" if atual else "vinculadas"] += 1
+                else:
+                    guia_qt["removidas"] += 1
+
+    # substituída / reposição / cancelada no portal (a grade informa em `excluidos`):
+    # a linha já gravada vira Excluído — mesma convenção do CLMF. Nunca cria linha
+    # para agendamento morto, e o que está vivo no payload tem precedência.
+    chaves_excl = set()
+    for it in (rd.get("excluidos") or inner.get("excluidos") or []):
+        if isinstance(it, dict):
+            chave = _chave_de(it)
+            if chave.strip("|"):
+                chaves_excl.add(por_chave_norm.get(normalizar_texto(chave), chave))
+    vivos_norm = {normalizar_texto(k) for k in linhas_por_uid}
+    chaves_excl = {k for k in chaves_excl if normalizar_texto(k) not in vivos_norm}
+    excluidos_qt = 0
+    if chaves_excl:
+        for ag in db.query(Agendamento).filter(
+                Agendamento.user_id == job.user_id,
+                Agendamento.id_integrador == 100,
+                Agendamento.id_externo.in_(chaves_excl),
+                Agendamento.Status != "Excluído",
+        ).all():
+            ag.Status = "Excluído"
+            _unlink_guia_if_eligible(db, ag)
+            excluidos_qt += 1
+
+    # linha do portal dentro da janela que SUMIU da grade (remarcada para outro
+    # horário, apagada, ou sobra de sincronia antiga) também é Excluído — só com a
+    # grade lida inteira. Entram aqui as DUPLICATAS do mesmo atendimento gravadas
+    # por sincronias antigas com outro texto (relatório "Dos Santos" × grade "dos
+    # Santos"): a chave normalizada bate com a do payload, mas só a linha canônica
+    # foi atualizada.
+    orfaos_qt = duplicatas_qt = 0
+    if existentes:
+        presentes = set(linhas_por_uid) | chaves_excl  # chaves exatas que este payload cobre
+        presentes_norm = {normalizar_texto(k) for k in presentes}
+        ids_alvo = []
+        for i, ext, st in existentes:
+            if ext in presentes or st in _STATUS_PROTEGIDOS_ORFAO:
+                continue
+            ids_alvo.append(i)
+            if normalizar_texto(ext) in presentes_norm:
+                duplicatas_qt += 1
+            else:
+                orfaos_qt += 1
+        if ids_alvo:
+            for ag in db.query(Agendamento).filter(Agendamento.id.in_(ids_alvo)).all():
+                ag.Status = "Excluído"
+                _unlink_guia_if_eligible(db, ag)
+
+    a_confirmar_qt = sum(1 for l in linhas if l["Status"] == "A Confirmar")
+    confirmado_qt = sum(1 for l in linhas if l["Status"] == "Confirmado" and not l["evolucao_registrada"])
+    evolucao_qt = sum(1 for l in linhas if l["evolucao_registrada"])
+    falta_qt = sum(1 for l in linhas if l["Status"] == "Falta")
+    msg = (f"[Evoluir OP9] {len(linhas)} agendamentos sincronizados "
+           f"(janela {janela.get('data_inicio')}..{janela.get('data_fim')}) — "
+           f"a confirmar {a_confirmar_qt} | confirmados {confirmado_qt} | já evoluídos {evolucao_qt} | "
+           f"faltas {falta_qt}")
+    if alvo_guia:
+        com_guia = sum(1 for g in alvo_guia.values() if g)
+        msg += (f" | guias do portal: {com_guia} atendimentos com guia — vinculadas {guia_qt['vinculadas']}, "
+                f"trocadas {guia_qt['trocadas']}, removidas {guia_qt['removidas']}, "
+                f"mantidas {guia_qt['mantidas']} (lote enviado/fechado)")
+    if varios_proc:
+        msg += (f" | {varios_proc} com mais de um procedimento no portal (uma guia por item: em numero_guia "
+                f"só a 1ª; itens no payload do job)")
+    if any(g for g in alvo_guia.values()):
+        numeros = sorted({g for g in alvo_guia.values() if g})
+        cadastradas = set()
+        for i in range(0, len(numeros), 500):
+            cadastradas.update(r[0] for r in db.query(BaseGuia.guia).filter(
+                BaseGuia.guia.in_(numeros[i:i + 500]), BaseGuia.user_id == job.user_id).distinct().all())
+        if len(numeros) > len(cadastradas):
+            msg += f" | {len(numeros) - len(cadastradas)} de {len(numeros)} guias não cadastradas na base do hub"
+    if contagem and not grade_completa:
+        msg += " | grade indisponível: só o que estava em aberto no relatório, nada excluído a mais"
+    if contagem.get("nao_interpretados"):
+        msg += f" | {contagem['nao_interpretados']} não interpretados"
+    if excluidos_qt:
+        msg += f" | {excluidos_qt} marcados Excluído (substituídas/reposições/canceladas no portal)"
+    if orfaos_qt:
+        msg += f" | {orfaos_qt} ausentes da grade na janela → Excluído"
+    if duplicatas_qt:
+        msg += f" | {duplicatas_qt} duplicatas do mesmo atendimento (texto diferente) → Excluído"
+
+    # conferência: o que o hub tem na janela × a legenda do portal (indicadores da Agenda)
+    nivel = "INFO"
+    if ini and fim:
+        db.flush()  # sessão sem autoflush: as exclusões acima precisam entrar na contagem
+        hub_ac, hub_cf, hub_ev, hub_fa, hub_ex = db.query(
+            func.count(case((Agendamento.Status == "A Confirmar", 1))),
+            func.count(case(((Agendamento.Status == "Confirmado")
+                             & (Agendamento.evolucao_registrada.is_(False)), 1))),
+            func.count(case(((Agendamento.Status == "Confirmado")
+                             & (Agendamento.evolucao_registrada.is_(True)), 1))),
+            func.count(case((Agendamento.Status == "Falta", 1))),
+            func.count(case((Agendamento.Status == "Excluído", 1))),
+        ).filter(
+            Agendamento.user_id == job.user_id,
+            Agendamento.id_integrador == 100,
+            Agendamento.id_externo.isnot(None),
+            Agendamento.data >= ini.date(),
+            Agendamento.data <= fim.date(),
+        ).one()
+        msg += (f" | hub na janela: a confirmar {hub_ac}, confirmado {hub_cf}, evoluído {hub_ev}, "
+                f"falta {hub_fa}, excluído {hub_ex}")
+        if indicadores:
+            pares = [
+                ("a confirmar", (indicadores.get("qtdeagendados") or 0) + (indicadores.get("qtdepreconfirmados") or 0), hub_ac),
+                ("confirmado", indicadores.get("qtdeconfirmados") or 0, hub_cf),
+                ("evoluído", indicadores.get("qtdeevolucoes") or 0, hub_ev),
+                ("falta", indicadores.get("qtdefaltas") or 0, hub_fa),
+            ]
+            divergem = [f"{n} portal {int(p)} × hub {h}" for n, p, h in pares if int(p) != h]
+            msg += " × legenda do portal: " + ", ".join(f"{n} {int(p)}" for n, p, h in pares)
+            if divergem:
+                nivel = "WARN"
+                msg += " → DIVERGEM: " + "; ".join(divergem)
+            else:
+                msg += " → batem"
     db.add(Log(
-        job_id=job.id, user_id=job.user_id, level="INFO",
-        message=(f"[Evoluir OP9] {len(linhas)} agendamentos sincronizados "
-                 f"(janela {janela.get('data_inicio')}..{janela.get('data_fim')}).")
+        job_id=job.id, user_id=job.user_id, level=nivel,
+        message=msg + "."
     ))
 
 
