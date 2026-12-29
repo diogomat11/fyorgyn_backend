@@ -107,11 +107,11 @@ Job (worker.jobs) — carrega id_convenio (convênio real do dado)
 
 | operacao_canonica | Nível | Descrição | 101 ABA_CLMF (rotina) | 100 Evoluir (rotina) |
 |---|---|---|---|---|
-| `sincronizar_agendamentos` | usuario | Importar agenda do portal para o hub | `op1_importar_agendamentos` ✅ | — 🔴 bloqueada (onda 2) |
+| `sincronizar_agendamentos` | usuario | Importar agenda do portal para o hub | `op1_importar_agendamentos` ✅ | `op9_sincronizar_agendamentos` ✅ (onda 2 implantada) |
 | `consultar_carteirinha` | sistema | Consulta/validação de dados do paciente | `op2_consultar_carteirinha` ✅ | — ⚫ n/a |
-| `confirmar_agendamento` | usuario | Confirmar/remover confirmação no portal | `op3_confirmar_agendamento` ✅ | — 🔴 bloqueada (onda 2) |
-| `registrar_falta` | usuario | Registrar falta no portal | `op4_registrar_falta` ✅ | — 🔴 bloqueada (onda 2) |
-| `remover_falta` | usuario | Remover falta no portal | `op5_remover_falta` ✅ | — 🔴 bloqueada (onda 2) |
+| `confirmar_agendamento` | usuario | Confirmar/remover confirmação no portal | `op3_confirmar_agendamento` ✅ | `op10_confirmar_agendamento` ✅ (remover=true desfaz) |
+| `registrar_falta` | usuario | Registrar falta no portal | `op4_registrar_falta` ✅ | `op11_registrar_falta` ✅ (motivo via de-para motivo_falta) |
+| `remover_falta` | usuario | Remover falta no portal | `op5_remover_falta` ✅ | `op12_remover_falta` ✅ |
 | `atualizar_rc` | sistema | Atualizar RC no portal | `op6_atualizar_rc` ✅ | — ⚫ n/a |
 | `importar_pacientes` | usuario | Importar pacientes do portal | — ⚫ n/a | `op1_importPacientes` ✅ |
 | `atualizar_data_pts` | usuario | Atualizar data do PTS | — ⚫ n/a | `op4_atualizarDataPTS` ✅ |
@@ -340,9 +340,9 @@ Não há mudança na `factory.py` (case por integrador permanece — é o padrã
 | **101 ABA_CLMF** | `sincronizar_agendamentos`, `consultar_carteirinha`, `confirmar_agendamento`, `registrar_falta`, `remover_falta`, `atualizar_rc` (todas já existem como rotinas op1–op6; recebem canônica na 0102) | Referência completa do domínio agendamento |
 | **100 Evoluir** | `importar_pacientes`, `atualizar_data_pts`, `importar_corpo_clinico`, `baixar_faturados`, `consultar_documentos` (op1/op4/op5/op6/op7; op2/op3 permanecem internas de chain) | Domínio pacientes/faturamento |
 
-### 12.2 OPs a criar no Evoluir (100) — BACKLOG ONDA 2
+### 12.2 OPs a criar no Evoluir (100) — ONDA 2 ✅ IMPLANTADA (ver `plano_evoluir_implantacao_ops.md`)
 
-Cada item abaixo é uma OP canônica **bloqueada nesta onda** (resposta 403) e **a criar** na onda 2, na ordem de valor:
+Backlog original (para histórico); as 4 OPs foram implantadas na onda Evoluir 28–29/12/2026 — numeração física real: OP9 (sync), OP11 (falta), OP12 (remover falta), OP10 (confirmar); ordem de valor seguiu D-E6 (falta → remover → confirmar):
 
 | # | OP canônica a criar no 100 | Roteiro |
 |---|---|---|

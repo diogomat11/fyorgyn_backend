@@ -36,9 +36,9 @@ Desabilitar = desmarcar o vínculo (403 imediato nas OPs) ou desativar o integra
 
 Ferramentas de auditoria: `backend/scripts/audit_integrador_ids.py` (espaços de ID/vínculos) e `GET /api/integradores/meus` (capabilities do tenant logado).
 
-## 5. Ondas futuras (Evoluir)
+## 5. OPs da agenda do Evoluir (onda 2 — IMPLANTADA)
 
-OPs `sincronizar_agendamentos`, `confirmar_agendamento`, `registrar_falta`, `remover_falta` estão **bloqueadas** para o integrador 100 (403) até a onda 2 (plano §12.2): criar scraper em `Local_worker/Worker/100-evoluir/op/`, registrar linha no catálogo com `ativo=false` até homologar, então ativar — botões aparecem via capabilities sem mudança no hub.
+`sincronizar_agendamentos` (OP9), `confirmar_agendamento` (OP10, `remover=true` desfaz), `registrar_falta` (OP11, motivo via de-para `motivo_falta`) e `remover_falta` (OP12) implantadas — plano/decisões: `plano_evoluir_implantacao_ops.md`. Ativa/desativa por OP no catálogo (`Gestão de Integradores` ou `seed_op1x_evoluir.py --ativar`); desativar a linha desliga a OP sem deploy. Falta sem vínculo de motivo → 422 orientado.
 
 ## 6. Rollback
 

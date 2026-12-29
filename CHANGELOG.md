@@ -2,6 +2,24 @@
 
 > **Nota de caminhos:** este documento vive no repo `backend/` (workspace `Agenda_hub_MultiConv` tem 4 repos irmãos). Caminhos como `Local_worker/…` e `frontend/…` são relativos à raiz do workspace, um nível acima do repo.
 
+## [2026-12-29] — Evoluir (100): OPs de escrita da agenda (OP10/OP11/OP12) + correção de vínculo IPASGO
+
+**Pedido:** paridade de domínio com o CLMF na agenda (plano_evoluir_implantacao_ops.md, backlog E2–E4 do plano de integradores §12.2) e correção de pacientes não-IPASGO exibidos como IPASGO.
+
+**Correção:**
+- OP9: removido o fallback que inferia o convênio pelas carteirinhas do paciente — carimbava IPASGO (conv 6) em pacientes de outros planos e apagava o nome do plano do portal (diretriz PO: de-para ausente = SEMPRE pendente p/ ajuste manual). Log do sync passa a contar pendentes.
+- OP9: resolução do paciente ganhou fallback por `Carteirinha.id_paciente` (UUID do portal, exato) — caso ANA BEATRIZ (nome divergente + carteirinha com traço); `id_carteirinha` da linha usa a carteirinha resolvida por qualquer caminho.
+- Reparo de dados (28/12): 55 agendamentos do Evoluir com plano pendente no de-para mas convênio velho (6/1/16) → NULL (script `reparar_convenio_agendamentos_evoluir.py`).
+
+**Novidade (escrita da agenda):**
+- OP10 `confirmar_agendamento` (duas ações: confirmar; `remover=true` desfaz), OP11 `registrar_falta` (motivo pelo de-para `motivo_falta` — sem vínculo → 422), OP12 `remover_falta`. Mecânica comum: identidade pela chave completa do agendamento (sem UUID), re-leitura antes/depois, simulação sem `confirmar`, 401 → login+retry, recusa → erro no item.
+- Estratégia `EvoluirStrategy` ganha os 3 métodos; consumer único `_sync_evoluir_escrita_agenda` (só itens ok efetivos; Falta desvincula guia e devolve saldo); seeds via script (`seed_op1{0,1,2}_evoluir.py`, ativo=false → ativação por `--ativar`); E-50 gating por linha por `id_integrador` com fallback ao convênio (PipelineAgendamentos).
+- Limpeza: receptor `chunk_op9` (V2) removido do webhook; docs (matriz/runbook/fluxos) alinhadas à onda 2 implantada.
+
+**Verificação:** pytest 387 passed (+18 novos: convenio de-para, escrita, estratégias) · consumer OP9 LOCAL TUDO OK · unitários de worker op9 (81) / op10 / op11 / op12 TUDO OK · capturas ao vivo dos endpoints de escrita no agendamento fictício (`Local_worker/docs/fluxos/100-evoluir/mapa_agenda_escrita_2026-12.md`) · build frontend verde.
+
+**Pendências:** deploy Render (leva o heal do IPASGO/carteirinha — após, 1 re-sync OP9) · seeds de produção das OPs de escrita (ativo=false; ativação pós QA-E04) · QA-E04a/b/c com frota local · revisão PO do vínculo `Bradesco Convencional → 20` (diretriz: = BRADESCO).
+
 Formato: Keep a Changelog adaptado. Datas em AAAA-MM-DD. Detalhes completos de cada release nos docs referenciados.
 
 ## [2026-12-28] — IPASGO: guia parcialmente autorizada mostrava "0 autorizado"; cancelar guia na aba Autorizadas (restrito a guia com execução)

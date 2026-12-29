@@ -11,25 +11,25 @@
 | Task | Papel | Descrição | Status |
 |---|---|---|---|
 | E-01 | QA | Snapshot read-only de produção (§2.1/§3 atualizados com números datados) | ✅ 28/12 |
-| E-02 | DEV | Commit + push por tema nos 3 repos | 🟡 levantamento feito — aguarda autorização PO |
+| E-02 | DEV | Commit + push por tema nos 3 repos | ✅ 28/12 — backend `5ebeded` (Evoluir) · `9f15f6f` (IPASGO) · `4d44db3` (Autorize); worker `7ce3f27` · `ba29dec` · `d8072a3`; frontend `2df4914` · `c01620e`+`0d614f3` · `d38b8a0`; pushes conferidos; `npm run build` verde; único pendente = instalador SumatraPDF (fora do git de propósito) |
 | E-03 | QA | Testes da OP9 para dentro dos repos (81 + 55 checks) | ✅ 28/12 — worker `Local_worker/tests/`, consumer `backend/tests/` (wrapper subprocesso); suíte 352 passed · 2 falhas pré-existentes (op18, retention_cron — fora desta onda) |
 | E-04 | PO | Fila do de-para do Evoluir (convênios → profissionais → pacientes) | ⏳ contínuo |
-| E-10 | DEV | Sondagem dos endpoints de escrita da agenda (gate PO: agendamento fictício) | ⏳ |
-| E-11 | DEV | Catálogo `tipos-falta` + de-para `motivo_falta` | ⏳ |
-| E-20 | DEV | OP11 `registrar_falta` — worker | ⏳ |
-| E-21 | DEV | OP11 — catálogo (`ativo=false`) | ⏳ |
-| E-22 | DEV | OP11 — estratégia + rotas + consumer | ⏳ |
-| E-23 | DEV | OP11 — ativação LOCAL (QA-E04a) | ⏳ |
-| E-30 | DEV | OP12 `remover_falta` — worker | ⏳ |
-| E-31 | DEV | OP12 — catálogo (`ativo=false`) | ⏳ |
-| E-32 | DEV | OP12 — estratégia + rotas + consumer | ⏳ |
-| E-33 | DEV | OP12 — ativação LOCAL (QA-E04b) | ⏳ |
-| E-40 | DEV | OP10 `confirmar_agendamento` — worker | ⏳ |
-| E-41 | DEV | OP10 — catálogo (`ativo=false`) | ⏳ |
-| E-42 | DEV | OP10 — estratégia + rotas + consumer | ⏳ |
-| E-43 | DEV | OP10 — ativação LOCAL (QA-E04c) | ⏳ |
-| E-50 | DEV | Gating por linha por integrador (frontend) | ⏳ |
-| E-60 | DEV/PO | Limpeza `chunk_op9` + docs + docs-pai + CHANGELOG | ⏳ |
+| E-10 | DEV | Sondagem dos endpoints de escrita da agenda (gate PO: agendamento fictício) | ✅ 28/12 — mapa completo com capturas AO VIVO (confirmar/remover confirmação/falta/remover falta + idempotência + shapes de erro) no fictício `74446725-…`, estado restaurado; `mapa_agenda_escrita_2026-12.md` revisado; types de falta com UUID + shape JSON de `/api/tiposfalta` capturados |
+| E-11 | DEV | Catálogo `tipos-falta` + de-para `motivo_falta` | ✅ 28/12 LOCAL — worker `_parsear_tipos_falta` validado no HTML real (10/10); `motivo_falta` no de-para (auto-match por nome só Ativo; criar→400; novo `resolver_externo`); **migration 0142** (entidade_check, aplicada LOCAL por script+`migrations_log`; **produção = gate PO**); pytest 8 novos (360 passed) · QA-F1 7/7; frontend intocado (fila/resumo são data-driven) — 422 sem vínculo sai no E-22 com `resolver_externo` |
+| E-20 | DEV | OP11 `registrar_falta` — worker | ✅ 28/12 — `core/agenda.py` (fonte única: chave completa/norm/erros tipados/post com interpretação), op9 refatorado para o módulo único (**81 checks verdes**), `op11_registrar_falta.py` (grade→chave→ja_estava→simulacao→POST→re-leitura), unitários QA-E01 sem rede (todas as checks, incl. 400/500/401/lote misto), **smoke ao vivo em simulação PASS** (UUID `74446725…` resolvido pela chave, payload exato, zero POST), doc de fluxo |
+| E-21 | DEV | OP11 — catálogo (`ativo=false`) | ✅ 28/12 — **seed via script** `scripts/seed_op11_evoluir.py` (correção PO: seed NUNCA via migration — 0143 desfeita do formato errado; worker+public `ativo=false`, re-run idempotente 0 inseridos; sem `migrations_log`) |
+| E-22 | DEV | OP11 — estratégia + rotas + consumer | ✅ 28/12 — `EvoluirStrategy.registrar_falta` (gate do catálogo primeiro → 403; motivo pelo de-para com `id_externo_do_canonico` novo; descritores por tenant+integrador → 400; sem vínculo → 422 orientado), rota passa `motivo_canonico_id=motivo.id` (contrato de resposta intacto), consumer `_sync_evoluir_escrita_agenda` genérico para OP10/11/12 (só itens `ok` efetivos; Falta desvincula guia + zera `evolucao_registrada`; ignora simulação/erro/outro tenant; `_trigger_next_workflow_node`); pytest 11 novos (373 passed) |
+| E-23 | DEV/QA | OP11 — ativação LOCAL (QA-E04a) | 🟡 28/12 — ativação LOCAL feita (`--ativar`: `ativo=true` nos 2 esquemas; `registrar_falta` nas capabilities; 403 verificado ANTES da ativação); **QA-E02 (essência) PASS** — consumer real contra LOCAL com rollback (10 checks: Falta+guia desvinculada+saldo+1, remover→A Confirmar, simulação/erro não aplicados, rollback zero); **QA-E04a (E2E com frota) pendente** — exige worker local 9005/9006 rodando |
+| E-30 | DEV | OP12 `remover_falta` — worker | ✅ 28/12 — runner único `core.agenda.executar_lote_escrita` (op11 refatorado para wrapper: **81/81 + TUDO OK** sem mudança de comportamento; contagem `no_estado` uniforme), `op12_remover_falta.py` (endpoint remover-falta, payload `{}`, estado esperado `nova`), unitários próprios **TUDO OK** |
+| E-31 | DEV | OP12 — catálogo (`ativo=false`) | ✅ 28/12 — seed via script `scripts/seed_op12_evoluir.py` (worker+public `ativo=false`, idempotente) |
+| E-32 | DEV | OP12 — estratégia + rotas + consumer | ✅ 28/12 — `EvoluirStrategy.remover_falta` (gate do catálogo primeiro; `id_paciente`/`data_inicial`/`data_final` do contrato CLMF ignorados; descritores por tenant+integrador → 400); **consumer já suporta** (`nova` → "A Confirmar", sem religar guia); +3 testes (376 passed) |
+| E-33 | DEV/QA | OP12 — ativação LOCAL (QA-E04b) | 🟡 28/12 — ativação LOCAL feita (`--ativar`: ativo nos 2 esquemas; `remover_falta` nas capabilities junto com `registrar_falta`); **QA-E04b (E2E com frota) pendente** |
+| E-40 | DEV | OP10 `confirmar_agendamento` — worker | ✅ 29/12 — `op10_confirmar_agendamento.py` com DUAS ações pela flag `remover` (confirmar → `confirmada`; `remover=true` → `remover-confirmacao` → `nova`), payloads `{}`, runner único; unitários próprios **TUDO OK** (ambos os modos, ja_estava por estado, simulação, recusa 400) |
+| E-41 | DEV | OP10 — catálogo (`ativo=false`) | ✅ 29/12 — seed via script `scripts/seed_op10_evoluir.py` (worker+public `ativo=false`, idempotente; ordem 10 no espelho) |
+| E-42 | DEV | OP10 — estratégia + rotas + consumer | ✅ 29/12 — `EvoluirStrategy.confirmar_agendamentos(…, remover=False)` (gate do catálogo primeiro → 403; descritores por tenant+integrador → 400); rota `/confirmar-portal` já era fachada fina (zero mudança); **consumer já suporta** (`confirmada` → "Confirmado"; `nova` → "A Confirmar"); +4 testes (387 passed) |
+| E-43 | DEV/QA | OP10 — ativação LOCAL (QA-E04c) | 🟡 29/12 — ativação LOCAL feita (`--ativar`: ativo nos 2 esquemas; **as 3 OPs de escrita ativas no 100**: confirmar/registrar_falta/remover_falta); **QA-E04c (E2E com frota) pendente** |
+| E-50 | DEV | Gating por linha por integrador (frontend) | ✅ 29/12 — `opDisponivelPara` compara `id_integrador` da linha com fallback ao convênio (legado); 5 call sites; build verde (runtime na Vercel pós-deploy) |
+| E-60 | DEV/PO | Limpeza `chunk_op9` + docs + docs-pai + CHANGELOG | ✅ 29/12 — branch `chunk_op9` removido do webhook (grep limpo); drift `OP_consultaDocs`×`op7` alinhado LOCAL+prod (uma rotina com a canônica); matriz §5.2/§12.2, runbook §5, `fluxos.md` e docstrings atualizados ("onda 2 implantada"); CHANGELOG da onda; commits por tema |
 | QA-E01..06 | QA | §6 (E04a/b/c por OP) | ⏳ |
 
 > Gates de produção: ativação de cada OP em produção exige **autorização expressa do PO** (script idempotente, dry-run + `--apply`); OP11 só vai à produção com a OP12 homologada (D-E6).
@@ -84,7 +84,11 @@ A V3 lia um relatório que só lista o que está **em aberto** (concluídos saem
 
 | Pendência | Retrato 19/12 | Dono |
 |---|---|---|
-| Planos do Evoluir sem vínculo (`Bradesco Especial`, `Caesan Especial ( De 6 A 8 Sessões)`, `Fusex Convencional`, `Samp Especial`, `Saúde Caixa - Individual`) | 237 linhas vivas sem convênio (28/12, estável) | PO — E-04 |
+| **INCIDENTE 29/12 — pacientes não-IPASGO exibidos como IPASGO** (Kelman Gama/"Bradesco Especial", Pacheco Bessa/"PlanAssist Especial" + outros): o `_sync_evoluir_op9` inferia o convênio pelas carteirinhas do paciente quando o plano não resolvia no de-para, carimbando conv 6 e sobrescrevendo o nome do plano. **Corrigido 29/12** — fallback removido (diretriz PO: de-para ausente = SEMPRE pendente p/ ajuste manual; plano do portal preservado; +4 testes `test_op9_convenio_depara.py`; check do consumer local atualizado). **Heal dos dados = 1 re-sync OP9 após o deploy do backend no Render** (upsert regrava com a regra nova; cache TTL 20s não interfere) | fix no repo aguardando deploy | PO (deploy) |
+| **INCIDENTE 29/12 (b) — paciente exibido "sem carteirinha" apesar de cadastrada** (ANA BEATRIZ MENDES MOREIRA vs "ANA BEATRIZ MENDES"; portal carteirinha "6671760-09" com traço não casa por nome): **corrigido** — resolução do paciente ganhou fallback por `Carteirinha.id_paciente` (UUID do portal, exato) entre o de-para e o match por nome; `id_carteirinha` da linha agora usa a carteirinha resolvida por qualquer caminho (+3 testes). **Alternância Ipasgo/— nas linhas dela** = gap conhecido: o plano só vem do relatório "em aberto" — linhas Confirmadas ficam sem plano → NULL (pendente). Proposta futura: OP9 V5.2 enriquece itens sem plano pelo detalhe `/api/agenda/{uuid}` (já mapeado) | fix no repo aguardando deploy | PO (deploy) |
+| **Nota de mapeamento (E-04):** `Bradesco Especial` = BRADESCO · `Bradesco Convencional` = BRADESCO. ⚠️ Revisar vínculo atual `Bradesco Convencional → convênio 20 (ativo, auto)` — se o correto é BRADESCO, ajustar na Gestão de Mapeamentos | fila do de-para | PO |
+| **Agendamento fictício no portal** (paciente de teste, data distante) — destrava as capturas ao vivo dos POSTs do E-10 e depois o QA-E04a/b/c | aguardando PO | PO |
+| Planos do Evoluir sem vínculo (`Bradesco Especial`, `Caesan Especial ( De 6 A 8 Sessões)`, `Casag - Oab`, `Fusex Convencional`, `Samp Especial`, `Saúde Caixa - Individual`) | 237 linhas vivas sem convênio (28/12, estável) | PO — E-04 |
 | Guias não cadastradas na base | 313 guias / 416 atendimentos | importar (OP11 IPASGO) ou cadastrar |
 | Multi-procedimento: só a 1ª guia cabe em `agendamentos` | 14 atendimentos na janela | `agendamento_itens` — gate D11 |
 | Carteirinhas IPASGO `NAO_ENCONTRADA` · guia final 650532 com saldo −1 · KPI "Confirmados" somando evoluídos | 127 · 1 · 883 = 26 + 857 | caso a caso / decidir no frontend |
@@ -108,7 +112,7 @@ A V3 lia um relatório que só lista o que está **em aberto** (concluídos saem
 
 ## 5. Tasks DEV
 
-> Padrões obrigatórios em todas as tasks (plano-mestre §8.2/N1–N10, plano de integradores §13): Pydantic no topo do arquivo de rota; `HTTPException` com `detail` em português; queries com `get_effective_user_id`; migration/seed idempotente — **LOCAL primeiro**, produção só com autorização expressa do PO (D11); aplicação por script dedicado com registro em `public.migrations_log`; nenhum literal `100`/`101` nas **rotas**; credencial só via `user_convenios` (Fernet, nunca em params quando `HUB_PARAMS_SEM_CREDENCIAIS=1`); log persistido em `worker.logs` com prefixo `[Evoluir]`; `CHANGELOG.md` + `graphify update .` na entrega; **nenhum arquivo do 101 tocado** (D-E7).
+> Padrões obrigatórios em todas as tasks (plano-mestre §8.2/N1–N10, plano de integradores §13, D3 dos seeds): Pydantic no topo do arquivo de rota; `HTTPException` com `detail` em português; queries com `get_effective_user_id`; **migration idempotente SÓ para estrutura** — seed é SEMPRE via script dedicado, sem `migrations_log`; **LOCAL primeiro**, produção só com autorização expressa do PO (D11); nenhum literal `100`/`101` nas **rotas**; credencial só via `user_convenios` (Fernet, nunca em params quando `HUB_PARAMS_SEM_CREDENCIAIS=1`); log persistido em `worker.logs` com prefixo `[Evoluir]`; `CHANGELOG.md` + `graphify update .` na entrega; **nenhum arquivo do 101 tocado** (D-E7).
 
 ### Fase 0 — proteger o que existe
 
@@ -179,8 +183,8 @@ A V3 lia um relatório que só lista o que está **em aberto** (concluídos saem
 
 **E-21 — OP11 — catálogo (`ativo=false`)** · *Backend/DB · 0,5h*
 
-- **Arquivos:** seed no padrão 0139 — `worker.integrador_operacoes` (`rotina="op11_registrar_falta"`, `operacao_canonica="registrar_falta"`, `ativo=false`) + espelho `public.integrador_operacoes`; aplicado por script dedicado com registro em `migrations_log` (N4).
-- **Critérios de aceite:** idempotente (re-run sem erro); `ativo=false` nos dois esquemas; nenhuma linha do 101 tocada; `registrar_falta` no 100 ainda → 403 até E-23.
+- **Arquivos:** **seed VIA SCRIPT** (padrão da casa: migration só para estrutura; ref. `seed_amil_ops.py` D3) — `backend/scripts/seed_op11_evoluir.py`: `worker.integrador_operacoes` (`rotina="op11_registrar_falta"`, `operacao_canonica="registrar_falta"`, `ativo=false`) + espelho `public.integrador_operacoes`; idempotente (NOT EXISTS); SEM registro em `migrations_log`.
+- **Critérios de aceite:** idempotente (re-run sem erro, 0 inseridos); `ativo=false` nos dois esquemas; nenhuma linha do 101 tocada; `registrar_falta` no 100 ainda → 403 até E-23.
 
 **E-22 — OP11 — estratégia + rotas + consumer** · *Backend · 1d*
 
