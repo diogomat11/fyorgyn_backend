@@ -79,12 +79,35 @@ class EvoluirStrategy(IntegradorAgendamentoStrategy):
 
     def sincronizar_agendamentos(self, user_id: int, data_inicio=None, data_fim=None,
                                  id_paciente: str = "0") -> Job:
-        """Onda 2 (DEV-11): sincroniza a grade do Evoluir — OP9, nasce no de-para (D8)."""
+        """Onda 2 (DEV-11): sincroniza a grade do Evoluir — OP9, nasce no de-para (D8).
+
+        V5.2: passa `plano_detalhe_ids` — os id_externo das linhas da janela que estão
+        SEM convênio (pendentes no de-para) — para o worker buscar o plano deles no
+        detalhe do portal (o heal progride sem repetir sempre os mesmos itens)."""
+        di = data_inicio.strftime("%Y-%m-%d") if data_inicio else None
+        df = data_fim.strftime("%Y-%m-%d") if data_fim else None
         params_dict = {
-            "data_inicio": data_inicio.strftime("%Y-%m-%d") if data_inicio else None,
-            "data_fim": data_fim.strftime("%Y-%m-%d") if data_fim else None,
+            "data_inicio": di,
+            "data_fim": df,
             "id_paciente": id_paciente or "0",
         }
+        # ids pendentes de plano na janela (id_convenio NULL) — o worker busca o plano
+        # deles no detalhe do portal e o próximo sync resolve o convênio no de-para
+        if di or df:
+            q = self.db.query(Agendamento.id_externo).filter(
+                Agendamento.user_id == user_id,
+                Agendamento.id_integrador == self.id_integrador,
+                Agendamento.id_convenio.is_(None),
+                Agendamento.id_externo.isnot(None),
+            )
+            if di:
+                q = q.filter(Agendamento.data >= di)
+            if df:
+                q = q.filter(Agendamento.data <= df)
+            q = q.order_by(Agendamento.data.desc())
+            ids = [r[0] for r in q.all() if r[0]]
+            if ids:
+                params_dict["plano_detalhe_ids"] = ids[:500]
         return self._criar_job("sincronizar_agendamentos", user_id, params_dict)
 
     # ── OP11 registrar_falta (E-22/D-E4) ─────────────────────────────────────
