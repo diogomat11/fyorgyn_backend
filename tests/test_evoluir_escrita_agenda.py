@@ -190,6 +190,63 @@ class TestEstrategiaConfirmarAgendamentos:
         assert exc.value.status_code == 403
 
 
+class TestParticionamentoSync:
+    """Diretriz PO 30/12: janela > 1 dia → um job por dia (progresso visível,
+    distribuição na frota); cada partição leva o plano_detalhe_ids do próprio dia."""
+
+    def _db_sync(self, ids_pendentes):
+        op9 = SimpleNamespace(id_integrador=100, rotina="op9_sincronizar_agendamento",
+                              operacao_canonica="sincronizar_agendamentos", ativo=True)
+        db = MagicMock()
+
+        def query(q):
+            model = getattr(q, "class_", q)
+            m = MagicMock()
+            if model is WorkerIntegrador:
+                m.filter.return_value.first.return_value = SimpleNamespace(
+                    id_integrador=100, nome="Evoluir", sigla="EVOLUIR",
+                    tipo_operacao="agendamento", ativo=True)
+            elif model is WorkerIntegradorOperacao:
+                m.filter.return_value.first.return_value = op9
+            elif model is Agendamento:
+                # a estratégia consulta Agendamento.id_externo → linhas vêm como tupla
+                m.filter.return_value.order_by.return_value.all.return_value = [(i,) for i in ids_pendentes]
+                m.filter.return_value.all.return_value = [(i,) for i in ids_pendentes]
+            return m
+
+        db.query.side_effect = query
+        return db
+
+    def _jobs_criados(self, db):
+        return [c.args[0] for c in db.add.call_args_list
+                if c.args and c.args[0].__class__.__name__ == "Job"]
+
+    def test_janela_3_dias_cria_3_jobs_diarios(self):
+        from datetime import date as _date
+        db = self._db_sync(["u1", "u2"])
+        ultimo = EvoluirStrategy(db).sincronizar_agendamentos(
+            7, data_inicio=_date(2026, 12, 1), data_fim=_date(2026, 12, 3))
+        jobs = self._jobs_criados(db)
+        assert len(jobs) == 3
+        assert [j.params["data_inicio"] for j in jobs] == ["2026-12-01", "2026-12-02", "2026-12-03"]
+        assert all(j.params["data_fim"] == j.params["data_inicio"] for j in jobs)
+        assert all(j.params["plano_detalhe_ids"] == ["u1", "u2"] for j in jobs)
+        assert ultimo is jobs[-1]  # retorna o ÚLTIMO criado (dia mais recente conclui por último)
+
+    def test_janela_1_dia_cria_job_unico(self):
+        from datetime import date as _date
+        db = self._db_sync([])
+        EvoluirStrategy(db).sincronizar_agendamentos(
+            7, data_inicio=_date(2026, 12, 5), data_fim=_date(2026, 12, 5))
+        jobs = self._jobs_criados(db)
+        assert len(jobs) == 1 and jobs[0].params["plano_detalhe_ids"] == []
+
+    def test_sem_datas_job_unico_sem_particao(self):
+        db = self._db_sync([])
+        EvoluirStrategy(db).sincronizar_agendamentos(7)
+        assert len(self._jobs_criados(db)) == 1
+
+
 class TestConsumerEscritaAgenda:
 
     def _job(self, resultados, wrapper=False):

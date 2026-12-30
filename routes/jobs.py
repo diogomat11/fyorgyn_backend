@@ -1114,7 +1114,9 @@ def _import_fature_batch_sync(
         if isinstance(val, (datetime, date)):
             return val.strftime("%Y-%m-%d")
         try:
-            dt = pd.to_datetime(val)
+            # dayfirst: strings ambíguas dd/mm/aaaa na planilha (padrão BR);
+            # sem isso, pd lê '04/01/2027' como 1º de abril e troca o dia/mês.
+            dt = pd.to_datetime(val, dayfirst=True)
             if not pd.isna(dt):
                 return dt.strftime("%Y-%m-%d")
         except Exception:
@@ -1320,14 +1322,26 @@ def _import_caesan_sync(content: bytes, filename: str, db: Session, current_user
         return "" if s.lower() in ("nan", "none", "nat", "#n/a") else s
 
     def fmt_data(val):
+        """Converte para dd/mm/aaaa SEM trocar dia/mês — o CSV vem em dd/mm/aaaa.
+
+        pd.to_datetime sem dayfirst lê '04/01/2027' como 1º de abril (padrão US),
+        gerando 01/04/2027 no portal (incidente 2026-12: 01/04/2026 no lugar de
+        04/01/2026). Parse explícito day-first; fallback ambíguo força dayfirst.
+        """
+        if isinstance(val, (datetime, date)):
+            return val.strftime("%d/%m/%Y")
+        s = str(val or "").strip()
+        if not s or s.lower() in ("nan", "none", "nat"):
+            return ""
+        for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y"):
+            try:
+                return datetime.strptime(s.split(" ")[0], fmt).strftime("%d/%m/%Y")
+            except ValueError:
+                continue
         try:
-            if isinstance(val, (datetime, date)):
-                return val.strftime("%d/%m/%Y")
-            if val:
-                return pd.to_datetime(val).strftime("%d/%m/%Y")
+            return pd.to_datetime(s, dayfirst=True).strftime("%d/%m/%Y")
         except Exception:
-            pass
-        return str(val or "")
+            return s
 
     # Cache das carteirinhas do tenant no convênio CAESAN
     carts = db.query(Carteirinha).filter(
@@ -1704,7 +1718,8 @@ def get_job_detail(id: int, db: Session = Depends(get_db), current_user = Depend
     job = db.query(Job).filter(Job.id == id).first()
     if not job:
         raise HTTPException(404, "Job não encontrado")
-    if not current_user.is_admin and job.user_id != current_user.id:
+    from dependencies import get_effective_user_id
+    if not current_user.is_admin and job.user_id != get_effective_user_id(current_user):
         raise HTTPException(status_code=403, detail="Sem permissão para visualizar este job.")
 
     job_data = {

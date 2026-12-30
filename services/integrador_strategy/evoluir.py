@@ -83,32 +83,55 @@ class EvoluirStrategy(IntegradorAgendamentoStrategy):
 
         V5.2: passa `plano_detalhe_ids` — os id_externo das linhas da janela que estão
         SEM convênio (pendentes no de-para) — para o worker buscar o plano deles no
-        detalhe do portal (o heal progride sem repetir sempre os mesmos itens)."""
+        detalhe do portal (o heal progride sem repetir sempre os mesmos itens).
+        Particionamento (diretriz PO 30/12): janela > 1 dia vira **um job por dia**
+        — progresso visível, distribuição na frota e jobs ~minutos em vez de horas.
+        Retorna o ÚLTIMO job criado (o primeiro a concluir é o dia mais recente)."""
+        from datetime import datetime, timedelta
+
         di = data_inicio.strftime("%Y-%m-%d") if data_inicio else None
         df = data_fim.strftime("%Y-%m-%d") if data_fim else None
-        params_dict = {
-            "data_inicio": di,
-            "data_fim": df,
-            "id_paciente": id_paciente or "0",
-        }
-        # ids pendentes de plano na janela (id_convenio NULL) — o worker busca o plano
-        # deles no detalhe do portal e o próximo sync resolve o convênio no de-para
-        if di or df:
-            q = self.db.query(Agendamento.id_externo).filter(
-                Agendamento.user_id == user_id,
-                Agendamento.id_integrador == self.id_integrador,
-                Agendamento.id_convenio.is_(None),
-                Agendamento.id_externo.isnot(None),
-            )
-            if di:
-                q = q.filter(Agendamento.data >= di)
-            if df:
-                q = q.filter(Agendamento.data <= df)
-            q = q.order_by(Agendamento.data.desc())
-            ids = [r[0] for r in q.all() if r[0]]
-            if ids:
-                params_dict["plano_detalhe_ids"] = ids[:500]
-        return self._criar_job("sincronizar_agendamentos", user_id, params_dict)
+
+        fatias = []
+        if di and df:
+            try:
+                d_ini = datetime.strptime(di, "%Y-%m-%d").date()
+                d_fim = datetime.strptime(df, "%Y-%m-%d").date()
+                dia = d_ini
+                while dia <= d_fim:
+                    fatias.append(dia.strftime("%Y-%m-%d"))
+                    dia += timedelta(days=1)
+            except ValueError:
+                fatias = []
+
+        if not fatias:  # datas ausentes/inválidas: job único (worker aplica o default)
+            params_dict = {"data_inicio": di, "data_fim": df, "id_paciente": id_paciente or "0"}
+            return self._criar_job("sincronizar_agendamentos", user_id, params_dict)
+
+        ultimo = None
+        for fatia in fatias:
+            params_dict = {
+                "data_inicio": fatia,
+                "data_fim": fatia,
+                "id_paciente": id_paciente or "0",
+                "plano_detalhe_ids": self._ids_pendentes_de_plano(user_id, fatia),
+            }
+            ultimo = self._criar_job("sincronizar_agendamentos", user_id, params_dict)
+        return ultimo
+
+    def _ids_pendentes_de_plano(self, user_id: int, dia: str, limite: int = 500) -> list:
+        """id_externo das linhas do dia SEM convênio (pendentes no de-para) — o worker
+        busca o plano delas no detalhe do portal e o próximo sync resolve o convênio.
+        Mais recentes primeiro (teto `limite` por job)."""
+        q = self.db.query(Agendamento.id_externo).filter(
+            Agendamento.user_id == user_id,
+            Agendamento.id_integrador == self.id_integrador,
+            Agendamento.id_convenio.is_(None),
+            Agendamento.id_externo.isnot(None),
+            Agendamento.data == dia,
+        ).order_by(Agendamento.data.desc())
+        ids = [r[0] for r in q.all() if r[0]]
+        return ids[:limite]
 
     # ── OP11 registrar_falta (E-22/D-E4) ─────────────────────────────────────
     def registrar_falta(self, user_id: int, portal_ids: list, id_paciente=None,

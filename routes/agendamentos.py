@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from pydantic import BaseModel
 from typing import Optional, List
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from models import (
     Agendamento,
@@ -231,18 +231,40 @@ def sincronizar_agendamentos_portal(
 
     check_integrador_habilitado(db, current_user, id_integrador)
     strategy = get_strategy(db, id_integrador)
+    effective_user_id = get_effective_user_id(current_user)
 
     new_job = strategy.sincronizar_agendamentos(
-        get_effective_user_id(current_user),
+        effective_user_id,
         data_inicio=req.data_inicio,
         data_fim=req.data_fim,
         id_paciente=req.id_paciente
     )
 
+    from models import Job  # import local (padrão do arquivo)
+    from datetime import timedelta as _td
+    limite = datetime.now() - _td(seconds=30)
+    # criados nos últimos segundos para o frontend acompanhar cada partição
+    job_ids = [new_job.id]
+    if req.data_inicio and req.data_fim and req.data_fim > req.data_inicio:
+        job_ids = [j.id for j in db.query(Job).filter(
+            Job.user_id == effective_user_id,
+            Job.rotina == new_job.rotina,
+            Job.created_at >= limite,
+        ).order_by(Job.id).all()] or [new_job.id]
+
+    particoes = len(job_ids)
+    message = (f"{particoes} job(s) diário(s) de sincronização criados (Job #{new_job.id} é o último). "
+               f"Cada partição processa em background (~minutos) — o painel atualiza sozinho ao concluir."
+               if particoes > 1 else
+               f"Job #{new_job.id} de sincronização de agendamentos criado com sucesso! "
+               f"Processando em background — o painel atualiza sozinho ao concluir.")
+
     return {
         "status": "success",
-        "message": f"Job #{new_job.id} de sincronização de agendamentos criado com sucesso!",
-        "job_id": new_job.id
+        "message": message,
+        "job_id": new_job.id,
+        "job_ids": job_ids,
+        "particoes": particoes
     }
 
 @router.get("/")
