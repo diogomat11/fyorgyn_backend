@@ -120,16 +120,17 @@ class EvoluirStrategy(IntegradorAgendamentoStrategy):
         return ultimo
 
     def _ids_pendentes_de_plano(self, user_id: int, dia: str, limite: int = 500) -> list:
-        """id_externo das linhas do dia SEM convênio (pendentes no de-para) — o worker
-        busca o plano delas no detalhe do portal e o próximo sync resolve o convênio.
-        Mais recentes primeiro (teto `limite` por job)."""
+        """id_externo (chave composta nome|data|sala|prof) das linhas do dia SEM
+        convênio (pendentes no de-para) — o worker busca o plano delas no detalhe do
+        portal e o próximo sync resolve o convênio. Mais recentes primeiro (teto
+        `limite` por job; id desempata na partição diária, mesma data)."""
         q = self.db.query(Agendamento.id_externo).filter(
             Agendamento.user_id == user_id,
             Agendamento.id_integrador == self.id_integrador,
             Agendamento.id_convenio.is_(None),
             Agendamento.id_externo.isnot(None),
             Agendamento.data == dia,
-        ).order_by(Agendamento.data.desc())
+        ).order_by(Agendamento.data.desc(), Agendamento.id.desc())
         ids = [r[0] for r in q.all() if r[0]]
         return ids[:limite]
 

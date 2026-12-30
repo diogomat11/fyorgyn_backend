@@ -2,6 +2,15 @@
 
 > **Nota de caminhos:** este documento vive no repo `backend/` (workspace `Agenda_hub_MultiConv` tem 4 repos irmãos). Caminhos como `Local_worker/…` e `frontend/…` são relativos à raiz do workspace, um nível acima do repo.
 
+## [2026-12-29] — Evoluir (100): "só 44 confirmados do IPASGO" — regra intacta; heal do plano guiado corrigido (casamento por chave composta)
+
+- **Pedido**: frontend mostra apenas 44 confirmados do IPASGO na janela dez; suspeita PO de que a regra "evoluído/concluído = Confirmado" teria mudado em algum momento.
+- **Diagnóstico** (read-only, novo script `backend/scripts/diag_status_confirmados_evoluir.py`): **a regra NÃO mudou** — o job 32488 entregou `concluida` 2.601 + `confirmada` 56 e o hub gravou **todas como Confirmado** (2.601 com `evolucao_registrada=True`; KPI da rota conta `Status == 'Confirmado'`, incluindo evoluídos). O "44" é o **filtro por convênio**: 2.520 das 2.601 confirmadas da janela estão com `id_convenio` NULL e `nome_convenio` vazio — plano perdido (confirmadas/concluídas saem do relatório "em aberto", a única fonte de plano; o 32488 leu só os 200 detalhes mais antigos = dia 01/12, exatamente os 44 IPASGO com convênio).
+- **Bug corrigido — heal guiado (V5.2b/cf02408)**: o hub manda `plano_detalhe_ids` = `id_externo` = **chave composta** nome|data|sala|prof (o hub não guarda o UUID do portal, D-E1), mas o worker casava contra `agenda_id` (UUID interno da grade) → **0 casados** assim que o Render pegasse o código novo (regressão silenciosa: leria zero detalhes). Agora o worker recomputa a chave do hub e casa por `norm` (texto gravado antigo, com caixa/acento diferente, também casa); novos contadores `plano_detalhe_ids_recebidos/casados` + log "N de M casaram na grade" — heal silencioso não volta a passar despercebido.
+- **Hub**: `_ids_pendentes_de_plano` desempata por `id DESC` (determinístico na partição diária, mesma data).
+- **Verificação**: worker op9 **92 checks** TUDO OK (+11 do bloco `_planos_do_detalhe`: chave composta casa, UUID não casa, norm cobre texto antigo, lista vazia, limite por job, 401→SessaoExpirada); op10/11/12 TUDO OK; backend **389 passed** (mesmas 2 falhas pré-existentes op18/retention_cron); evidências Q1–Q5 no plano §3.
+- **Heal esperado pós-deploy**: re-syncs diários (E-70) — cada job/dia lê até 200 detalhes dos pendentes daquele dia → plano volta → de-para resolve → confirmadas reaparecem no filtro IPASGO (convergindo para ~2.601 conforme os vínculos de plano do E-04 forem ajustados).
+
 ## [2026-12-29] — IPASGO: OP25 Reapresentar guia negada/cancelada (ícone no frontend com justificativa; gera NOVA guia no portal)
 
 - **Pedido**: reapresentação de guia (HAR `Reapresentar_solicitacao_ipasgo.har`, 29/12) válida para guias **negadas ou canceladas** — ícone com tooltip no frontend que abre campo de observação (justificativa); ao enviar, cria 1 job da OP e devolve os dados da OP11 da guia no JSON do resultado, **sem criar job de OP1** (tudo via requisição JSON, sem browser).
